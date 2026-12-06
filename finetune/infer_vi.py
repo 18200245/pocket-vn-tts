@@ -107,10 +107,23 @@ class VietnameseTTS:
         if voice is not None:
             v_path = Path(voice)
             if v_path.is_file() and v_path.suffix.lower() != ".safetensors":
-                self.tts.add_voice_audio("custom_cloned", str(v_path))
+                import soundfile as sf
+
+                wav_np, sr = sf.read(str(v_path), dtype="float32", always_2d=True)
+                mono = wav_np.mean(axis=1)
+                target_sr = int(self.tts.voice_prompt_sample_rate)
+                if sr != target_sr:
+                    from math import gcd
+                    import scipy.signal
+
+                    g = gcd(int(sr), target_sr)
+                    mono = scipy.signal.resample_poly(mono, target_sr // g, int(sr) // g).astype(
+                        np.float32
+                    )
+                self.tts.clone_voice("custom_cloned", mono)
                 opts["voice"] = "custom_cloned"
             elif v_path.is_file() and v_path.suffix.lower() == ".safetensors":
-                self.tts.add_voice_file("custom_emb", str(v_path))
+                self.tts.add_voice("custom_emb", str(v_path))
                 opts["voice"] = "custom_emb"
             else:
                 opts["voice"] = str(voice)
@@ -118,7 +131,7 @@ class VietnameseTTS:
             opts["temperature"] = temperature
         if seed is not None:
             opts["seed"] = seed
-        return np.asarray(self.tts.say(ipa, **opts), dtype=np.float32)
+        return np.asarray(self.tts.synth(ipa, **opts), dtype=np.float32)
 
 
 def run_cli_backend(
@@ -237,7 +250,7 @@ def main() -> None:
                 say_opts["voice"] = args.voice
             if args.seed is not None:
                 say_opts["seed"] = args.seed
-            pcm = np.asarray(tts.say(args.text, **say_opts), dtype=np.float32)
+            pcm = np.asarray(tts.synth(args.text, **say_opts), dtype=np.float32)
             sr = int(tts.sample_rate)
         else:
             engine = VietnameseTTS(
