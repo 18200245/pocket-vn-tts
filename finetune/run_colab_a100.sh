@@ -40,7 +40,7 @@ run_setup() {
   if [ ! -d "${POCKET_TTS_DIR}" ]; then
     git clone --depth 1 https://github.com/kyutai-labs/pocket-tts.git "${POCKET_TTS_DIR}"
   fi
-  pip install -q -U "sea-g2p>=0.10.0" soundfile scipy pyyaml safetensors tokenizers sentencepiece typer tqdm pydantic sphn transformers accelerate huggingface_hub
+  pip install -q -U "sea-g2p>=0.10.0" soundfile scipy pyyaml safetensors tokenizers sentencepiece typer tqdm pydantic sphn transformers accelerate huggingface_hub einops jiwer whisper-normalizer
   pip install -q --no-deps -e "${POCKET_TTS_DIR}"
   mkdir -p "${DATA_DIR}" "${RUNS_DIR}" "${EXPORT_DIR}"
 }
