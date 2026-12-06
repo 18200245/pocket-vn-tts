@@ -394,7 +394,11 @@ def test_yaml_configs_and_colab_notebook_are_valid():
     assert sp_cfg["model_overrides"]["flow_lm.lookup_table.n_bins"] == 1024
     assert sp_cfg["batch_size"] * sp_cfg["grad_accum_steps"] >= 64
 
-    for nb_name in ("colab_a100_vietnamese_tts.ipynb", "colab_a100_giongnunhe_4h.ipynb"):
+    for nb_name in (
+        "colab_a100_vietnamese_tts.ipynb",
+        "colab_a100_giongnunhe_4h.ipynb",
+        "kaggle_giongnunhe_4h.ipynb",
+    ):
         nb_path = REPO_ROOT / "finetune" / nb_name
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         assert nb["nbformat"] == 4
@@ -444,6 +448,48 @@ def test_prepare_dataset_resolves_wavs_metadata_against_wav_dir(tmp_path: Path):
         input_path=meta_csv,
         output_dir=out_dir,
         default_speaker="giongnunhe",
+        min_duration=2.2,
+        max_duration=30.0,
+        valid_ratio=0.33,
+        min_valid=1,
+        resample_24k=False,
+    )
+    assert stats["kept_records"] == 3
+    assert stats["num_speakers"] == 1
+    assert stats["skipped"] == {}
+    refs = json.loads((out_dir / "reference_voices.json").read_text(encoding="utf-8"))
+    assert refs["default_speaker"] == "giongnunhe"
+    assert set(refs["speakers"].keys()) == {"giongnunhe"}
+
+
+def test_prepare_dataset_supports_kaggle_three_column_pipe_metadata(tmp_path: Path):
+    ds_root = tmp_path / "kaggle_giongnunhe"
+    wavs_dir = ds_root / "wavs"
+    rows = [
+        ("utt_00000.wav", 3.4, "ma môn, Sơ Thánh Tông"),
+        (
+            "utt_00001.wav",
+            6.2,
+            "Biển mây trùng trùng, sóng cả cuộn trào, từng tòa sơn phong muôn hình vạn trạng.",
+        ),
+        (
+            "utt_00002.wav",
+            4.8,
+            "Mà ở vòng ngoài cùng của bàn cờ, một tòa sơn phong rõ ràng thấp hơn một bậc.",
+        ),
+    ]
+    meta_lines = []
+    for fname, dur, text in rows:
+        _write_dummy_wav(wavs_dir / fname, dur, sr=24000)
+        meta_lines.append(f"{fname}|giongnunhe|{text}")
+    meta_csv = ds_root / "metadata.csv"
+    meta_csv.write_text("\n".join(meta_lines) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out_kaggle"
+    stats = prepare_dataset(
+        input_path=meta_csv,
+        audio_root=ds_root,
+        output_dir=out_dir,
         min_duration=2.2,
         max_duration=30.0,
         valid_ratio=0.33,

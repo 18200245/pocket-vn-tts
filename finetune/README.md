@@ -25,6 +25,7 @@ Thư mục này chứa trọn bộ công cụ tiền xử lý dữ liệu, cấu
 | [infer_vi.py](infer_vi.py) | Công cụ tổng hợp giọng nói Tiếng Việt trực tiếp từ văn bản thô (tự gọi `sea-g2p` + `xn-ptts` qua Python wheel hoặc binary CLI). |
 | [colab_a100_vietnamese_tts.ipynb](colab_a100_vietnamese_tts.ipynb) | Notebook thực thi từng bước trên Google Colab A100 (80GB VRAM) cho tập đa giọng đọc lớn. |
 | [colab_a100_giongnunhe_4h.ipynb](colab_a100_giongnunhe_4h.ipynb) | Notebook cấu hình sẵn cho bộ dữ liệu 4 giờ 1 giọng (`/content/drive/MyDrive/giongnunhe.zip`) trên Google Colab A100. |
+| [kaggle_giongnunhe_4h.ipynb](kaggle_giongnunhe_4h.ipynb) | Notebook cấu hình sẵn cho Kaggle GPU (T4 x2 / P100 16GB) với `/kaggle/input/datasets/xkorenguyenthinh/giongnunhe/wavs` và `metadata.csv` 3 cột (`file.wav\|giongnunhe\|text`). |
 | [run_colab_a100.sh](run_colab_a100.sh) | Script chạy tự động từng bước hoặc toàn tuyến trên Colab / máy chủ Linux A100. |
 
 ## 3. Quy trình chạy nhanh trên Google Colab A100 (80GB VRAM)
