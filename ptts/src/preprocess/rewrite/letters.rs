@@ -271,6 +271,11 @@ pub(super) fn names(lang: Lang) -> Option<&'static [&'static str; 26]> {
             "ワイ",
             "ゼット",
         ],
+        Lang::Vi => &[
+            "a", "bê", "xê", "đê", "e", "ép", "giê", "hát", "i", "gi", "ca", "en lờ", "em mờ",
+            "en nờ", "ô", "pê", "quy", "e rờ", "ét sờ", "tê", "u", "vê", "vê kép", "ích xì",
+            "i dài", "dét",
+        ],
         _ => return None,
     })
 }

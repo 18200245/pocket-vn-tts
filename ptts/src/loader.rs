@@ -23,6 +23,14 @@ pub fn remap_key(name: &str) -> Option<String> {
 
     let mut name = name.to_string();
 
+    // Direct exports from `kyutai-labs/pocket-tts` (`export_pocket_safetensors`).
+    if name == "flow_lm.bos_before_voice" {
+        return Some("flow_lm.condition_provider.conditioners.speaker_wavs.sink".to_string());
+    }
+    if name == "flow_lm.conditioner.proj.weight" {
+        return Some("flow_lm.conditioner.output_proj.weight".to_string());
+    }
+
     // Order matters: more specific replacements first.
     name = name.replace(
         "flow_lm.condition_provider.conditioners.speaker_wavs.output_proj.weight",
@@ -505,6 +513,11 @@ mod tests {
                 "flow_lm.transformer.layers.0.linear1.weight",
             ),
             ("mimi.model.decoder.layers.0.weight", "mimi.decoder.layers.0.weight"),
+            (
+                "flow_lm.bos_before_voice",
+                "flow_lm.condition_provider.conditioners.speaker_wavs.sink",
+            ),
+            ("flow_lm.conditioner.proj.weight", "flow_lm.conditioner.output_proj.weight"),
         ];
         for (from, to) in cases {
             assert_eq!(remap_key(from).as_deref(), Some(to), "input: {from}");

@@ -36,8 +36,13 @@ impl Engine {
             return Err(format!("compute unit {unit} is Apple only; use PTTS_UNIT_CPU"));
         }
         let normalize = lang.parse::<Normalize>().map_err(|e| e.to_string())?;
+        ptts::preprocess::register_sea_g2p_dict(dir.join(ptts::preprocess::SEA_G2P_DICT_FILE));
         let config = dir.join("config.json");
-        let cfg = read_config(&config).map_err(|e| e.to_string())?;
+        let mut cfg = read_config(&config).map_err(|e| e.to_string())?;
+        if !normalize.capitalizes_first_letter() {
+            cfg.capitalize_first_letter = false;
+        }
+        normalize.ensure_ready().map_err(|e| e.to_string())?;
         let (weights, quant) =
             WEIGHTS.iter().map(|&(name, q)| (dir.join(name), q)).find(|(p, _)| p.is_file()).ok_or(
                 format!(
@@ -84,7 +89,9 @@ impl Engine {
 
     /// Normalize text as `lang` from the next utterance on.
     pub fn set_language(&mut self, lang: &str) -> Result<(), String> {
-        self.normalize = lang.parse::<Normalize>().map_err(|e| e.to_string())?;
+        let normalize = lang.parse::<Normalize>().map_err(|e| e.to_string())?;
+        normalize.ensure_ready().map_err(|e| e.to_string())?;
+        self.normalize = normalize;
         Ok(())
     }
 
@@ -110,7 +117,7 @@ impl Engine {
             seed: self.seed,
             ..Default::default()
         };
-        let text = self.normalize.apply(text);
+        let text = self.normalize.try_apply(text).map_err(|e| e.to_string())?;
         let stream = self.synth.stream_with(&text, &opts).map_err(|e| e.to_string())?;
         let (mut samples, mut ttfa) = (0, None);
         // Dropping the stream on an early return stops generation.

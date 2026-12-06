@@ -420,6 +420,7 @@ impl<Q: BackendQ> SynthOf<Q> {
             cfg_base,
             seq_budget,
             normalize: self.normalize,
+            capitalize_first_letter: self.cfg.capitalize_first_letter,
             post_process: settings.post_process.clone(),
             inline_decode: self.inline_decode,
             graphs: Arc::clone(&self.graphs),
@@ -804,6 +805,7 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
             text,
             settings.max_tokens_per_chunk,
             self.normalize,
+            self.cfg.capitalize_first_letter,
             Some(plan::MAX_FIT_TOKENS),
         )?;
         // A one-shot call is a session sized to this text and dropped afterwards,
@@ -865,6 +867,7 @@ fn plan_chunks<Q: BackendQ>(
     text: &str,
     max_tokens_per_chunk: usize,
     normalize: Normalize,
+    capitalize_first_letter: bool,
     fit_to: Option<usize>,
 ) -> Result<Vec<Chunk>> {
     let tokenizer = match model.flow_lm.conditioner.tokenizer.as_ref() {
@@ -877,9 +880,11 @@ fn plan_chunks<Q: BackendQ>(
             ));
         }
     };
-    let chunks = plan::chunks(tokenizer, text, normalize, max_tokens_per_chunk, frame_rate)?;
+    let cap = capitalize_first_letter && normalize.capitalizes_first_letter();
+    let chunks =
+        plan::chunks_with(tokenizer, text, normalize, max_tokens_per_chunk, frame_rate, cap)?;
     match fit_to {
-        Some(max) => plan::fit_or_error(chunks, max, tokenizer, frame_rate),
+        Some(max) => plan::fit_or_error_with(chunks, max, tokenizer, frame_rate, cap),
         None => Ok(chunks),
     }
 }
@@ -897,6 +902,7 @@ struct SessionOf<Q: BackendQ> {
     /// How text is normalized, inherited from the [`Synth`] this session was
     /// built from.
     normalize: Normalize,
+    capitalize_first_letter: bool,
     /// Slots the voice prompt already occupies, so the budget check can use it
     /// instead of [`plan::PROMPT_SEQ_HEADROOM`]'s fixed reserve.
     prompt_len: usize,
@@ -930,6 +936,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             text,
             self.max_tokens_per_chunk,
             self.normalize,
+            self.capitalize_first_letter,
             fit_to,
         )?;
         self.stream_chunks(chunks, rng)
@@ -1697,6 +1704,17 @@ impl SynthBuilder {
     /// Load the checkpoint, choosing the device and weight format from
     /// [`Self::device`] and [`Self::quant`].
     pub fn build(self) -> Result<Synth> {
+        if let Some(dir) = self.weights.parent() {
+            crate::preprocess::register_sea_g2p_dict(
+                dir.join(crate::preprocess::SEA_G2P_DICT_FILE),
+            );
+        }
+        if let Some(dir) = self.tokenizer_file.as_deref().and_then(std::path::Path::parent) {
+            crate::preprocess::register_sea_g2p_dict(
+                dir.join(crate::preprocess::SEA_G2P_DICT_FILE),
+            );
+        }
+        self.normalize.ensure_ready()?;
         if let Some(warning) = self.normalize.language_warning(&self.config.languages) {
             tracing::warn!("{warning}");
         }

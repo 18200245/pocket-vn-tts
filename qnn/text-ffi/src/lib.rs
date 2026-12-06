@@ -15,7 +15,7 @@
 use ptts::plan::Chunk;
 use ptts::preprocess::{Normalize, Rules};
 use ptts::tok::Tok;
-use ptts::tts_model::{MAX_TOKENS_PER_CHUNK, prepare_text_prompt};
+use ptts::tts_model::{MAX_TOKENS_PER_CHUNK, prepare_text_prompt_with};
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -101,7 +101,11 @@ impl PttsText {
         if let Some(rules) = rewrites {
             normalize = normalize.with_rules(rules.parse::<Rules>().map_err(|e| e.to_string())?);
         }
+        if let Some(dir) = tokenizer_json.parent() {
+            ptts::preprocess::register_sea_g2p_dict(dir.join(ptts::preprocess::SEA_G2P_DICT_FILE));
+        }
         let tokenizer = Tok::open(tokenizer_json).map_err(|e| e.to_string())?;
+        normalize.ensure_ready().map_err(|e| e.to_string())?;
         Ok(Self { tokenizer, normalize })
     }
 
@@ -116,12 +120,12 @@ impl PttsText {
             .map_err(|e| e.to_string())
     }
 
-    pub fn normalize(&self, text: &str) -> String {
-        self.normalize.apply(text).into_owned()
+    pub fn normalize(&self, text: &str) -> Result<String, String> {
+        self.normalize.try_apply(text).map(|s| s.into_owned()).map_err(|e| e.to_string())
     }
 }
 
-fn to_c(chunks: Vec<Chunk>) -> Result<*mut PttsTextChunks, String> {
+fn to_c(chunks: Vec<Chunk>, capitalize_first_letter: bool) -> Result<*mut PttsTextChunks, String> {
     let n = chunks.len();
     let mut strings = Vec::with_capacity(2 * n);
     let mut tokens = Vec::with_capacity(n);
@@ -129,7 +133,7 @@ fn to_c(chunks: Vec<Chunk>) -> Result<*mut PttsTextChunks, String> {
     let narrow =
         |v: usize, what: &str| u32::try_from(v).map_err(|_| format!("{what} {v} overflows"));
     for chunk in chunks {
-        let prepared = prepare_text_prompt(&chunk.text).0;
+        let prepared = prepare_text_prompt_with(&chunk.text, capitalize_first_letter).0;
         let (text, prepared) = (c_string(&chunk.text), c_string(&prepared));
         // CString and Vec keep their heap buffers where they are when moved into the vectors.
         out.push(PttsTextChunk {
@@ -215,7 +219,7 @@ pub unsafe extern "C" fn ptts_text_split(
         let text = unsafe { str_arg(text, "text") }?;
         let max_tokens = if max_tokens == 0 { MAX_TOKENS_PER_CHUNK } else { max_tokens };
         let frame_rate = if frame_rate > 0.0 { frame_rate } else { DEFAULT_FRAME_RATE };
-        to_c(h.split(text, max_tokens, frame_rate)?)
+        to_c(h.split(text, max_tokens, frame_rate)?, h.normalize.capitalizes_first_letter())
     });
     r.unwrap_or_else(|e| {
         unsafe { set_error(error, &e) };
@@ -237,7 +241,7 @@ pub unsafe extern "C" fn ptts_text_normalize(
     let r = guarded(|| {
         let h = unsafe { h.as_ref() }.ok_or("handle is null")?;
         let text = unsafe { str_arg(text, "text") }?;
-        Ok(c_string(&h.normalize(text)).into_raw())
+        Ok(c_string(&h.normalize(text)?).into_raw())
     });
     r.unwrap_or_else(|e| {
         unsafe { set_error(error, &e) };

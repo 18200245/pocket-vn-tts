@@ -138,6 +138,11 @@ pub(crate) fn resolve(source: &HubSource, options: ResolveOptions<'_>) -> Result
         }
     };
     let tokenizer = repo.get("tokenizer.json")?;
+    if config.languages.iter().any(|l| l == "vi")
+        && let Ok(Some(dict)) = get_optional(crate::preprocess::SEA_G2P_DICT_FILE)
+    {
+        crate::preprocess::register_sea_g2p_dict(dict);
+    }
 
     // `voices/` beats `embeddings/`, and both beat `default-voice.safetensors`, as in a local
     // folder. A voice that will not download is skipped, as one that will not load is.

@@ -22,6 +22,14 @@ fn default_audio_prompt_max_duration() -> f32 {
     10.0
 }
 
+fn default_capitalize_first_letter() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ModelId {
     pub sig: String,
@@ -82,6 +90,11 @@ pub struct TTSConfig {
     pub embeddings_ext: Option<Vec<String>>,
     #[serde(default)]
     pub audio_delay: usize,
+    /// Upper-case the first character of each prepared prompt chunk. Checkpoints trained on IPA
+    /// or romanised phonemes (such as `sea-g2p` Vietnamese) set this to `false`, since uppercase
+    /// IPA symbols like `Ɗ`, `Ŋ` or `Ɲ` are absent from the phoneme vocabulary.
+    #[serde(default = "default_capitalize_first_letter", skip_serializing_if = "is_true")]
+    pub capitalize_first_letter: bool,
 }
 
 impl TTSConfig {
@@ -527,8 +540,18 @@ pub fn split_into_best_sentences(
     text: &str,
     max_tokens: Option<usize>,
 ) -> Result<Vec<String>> {
+    split_into_best_sentences_with(tokenizer, text, max_tokens, true)
+}
+
+/// As [`split_into_best_sentences`], honoring `capitalize_first_letter` during prompt preparation.
+pub fn split_into_best_sentences_with(
+    tokenizer: &dyn crate::Tokenizer,
+    text: &str,
+    max_tokens: Option<usize>,
+    capitalize_first_letter: bool,
+) -> Result<Vec<String>> {
     let max_tokens = max_tokens.unwrap_or(MAX_TOKENS_PER_CHUNK);
-    let (prepared, _) = prepare_text_prompt(text);
+    let (prepared, _) = prepare_text_prompt_with(text, capitalize_first_letter);
     let prepared = prepared.trim().to_string();
     let tokens = tokenizer.encode(&prepared)?;
 
@@ -621,6 +644,13 @@ fn full_stop(c: char) -> char {
 /// Prepare text for generation: collapse whitespace, capitalize and end with punctuation. Also
 /// returns how many frames to generate after end of speech, more for short text.
 pub fn prepare_text_prompt(text: &str) -> (String, usize) {
+    prepare_text_prompt_with(text, true)
+}
+
+/// As [`prepare_text_prompt`], with optional first-letter capitalization (`false` for phoneme
+/// checkpoints such as `sea-g2p`, where upper-casing `ɗ`, `ŋ`, `ɲ`, `ɣ` produces out-of-vocabulary
+/// characters).
+pub fn prepare_text_prompt_with(text: &str, capitalize_first_letter: bool) -> (String, usize) {
     let text = text.trim().to_string();
     if text.is_empty() {
         return (text, 3);
@@ -630,11 +660,17 @@ pub fn prepare_text_prompt(text: &str) -> (String, usize) {
 
     let number_of_words = text.split_whitespace().count();
     let frames_after_eos = if number_of_words <= 4 { 3 } else { 1 };
-    let mut chars = text.chars();
-    if let Some(first) = chars.next() {
-        text = first.to_uppercase().to_string() + chars.as_str();
+    if capitalize_first_letter {
+        let mut chars = text.chars();
+        if let Some(first) = chars.next() {
+            text = first.to_uppercase().to_string() + chars.as_str();
+        }
     }
-    if let Some(last) = text.chars().last().filter(|c| c.is_alphanumeric()) {
+    let trailing_base = text
+        .trim_end_matches(|c: char| ('\u{0300}'..='\u{036F}').contains(&c) || c == '\u{02D0}')
+        .chars()
+        .last();
+    if let Some(last) = trailing_base.filter(|c| c.is_alphanumeric()) {
         let stop = full_stop(last);
         // Text spaced one character at a time, as Japanese is, keeps its `。` spaced too.
         if stop == '。' && text.chars().rev().nth(1) == Some(' ') {
@@ -798,5 +834,40 @@ mod tests {
         fields.insert("model_id".into(), id);
         let cfg: TTSConfig = serde_json::from_value(json).unwrap();
         assert_eq!(cfg.model_ext().as_deref(), Some("abc@1"));
+    }
+
+    #[test]
+    fn phoneme_prompts_keep_ipa_case_and_close_combining_marks() {
+        // Default config keeps `capitalize_first_letter: true` without emitting the key.
+        let cfg = crate::test_config();
+        assert!(cfg.capitalize_first_letter);
+        let mut json = serde_json::to_value(&cfg).unwrap();
+        assert!(json.get("capitalize_first_letter").is_none());
+
+        // Phoneme checkpoints set `capitalize_first_letter: false` and round-trip cleanly.
+        json["capitalize_first_letter"] = serde_json::json!(false);
+        let ipa_cfg: TTSConfig = serde_json::from_value(json.clone()).unwrap();
+        assert!(!ipa_cfg.capitalize_first_letter);
+        assert_eq!(serde_json::to_value(&ipa_cfg).unwrap(), json);
+
+        // Vietnamese IPA from sea-g2p: onset `ɗ`, `ŋ`, `ɲ`, `ɣ`, `s` must stay lowercase, and
+        // unpunctuated strings ending on a combining bridge (`t̪`, U+032A) or length mark (`ː`,
+        // U+02D0) still receive a terminal period.
+        assert_eq!(
+            prepare_text_prompt_with("ɗˈa6t̪ lˈi6c hˈɔ6p vˌəːɜj tˈiːm dˈɛv ɲˈɛɜ.", false),
+            ("ɗˈa6t̪ lˈi6c hˈɔ6p vˌəːɜj tˈiːm dˈɛv ɲˈɛɜ.".to_string(), 1)
+        );
+        assert_eq!(
+            prepare_text_prompt_with("sˈin tʃˈaː2w vˈiɛ6t̪", false),
+            ("sˈin tʃˈaː2w vˈiɛ6t̪.".to_string(), 3)
+        );
+        assert_eq!(
+            prepare_text_prompt_with("dʒˈiː pˈiː jˈuː", false),
+            ("dʒˈiː pˈiː jˈuː.".to_string(), 3)
+        );
+        assert_eq!(
+            prepare_text_prompt_with("ŋˈa2j mˈaːj?", false),
+            ("ŋˈa2j mˈaːj?".to_string(), 3)
+        );
     }
 }

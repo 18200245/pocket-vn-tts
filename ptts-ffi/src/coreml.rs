@@ -18,6 +18,7 @@ pub struct Engine {
     phonon: Phonon,
     tokenizer: ptts::tok::Tok,
     normalize: Normalize,
+    capitalize_first_letter: bool,
     dir: PathBuf,
     voices: Vec<String>,
     languages: Vec<String>,
@@ -84,6 +85,7 @@ impl Engine {
             .as_array()
             .map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        let capitalize_first_letter = meta["capitalize_first_letter"].as_bool().unwrap_or(true);
         let voice = load_voice(dir, voices.first().ok_or("no voices in the bundle")?)?;
         let tokenizer =
             ptts::tok::Tok::open(&dir.join("tokenizer.json")).map_err(|e| e.to_string())?;
@@ -92,6 +94,7 @@ impl Engine {
             phonon: Phonon::load(dir, cfg, voice)?,
             tokenizer,
             normalize,
+            capitalize_first_letter,
             dir: dir.to_path_buf(),
             voices,
             languages,
@@ -139,11 +142,20 @@ impl Engine {
         // A bundle exported with a large `--max-tokens` would otherwise let through pieces
         // longer than the model says in one go.
         let fit_max = max.min(ptts::plan::MAX_FIT_TOKENS);
-        let planned = ptts::plan::chunks(&self.tokenizer, text, self.normalize, group, FRAME_RATE)
-            .and_then(|chunks| {
-                ptts::plan::fit_with_word_limit(chunks, fit_max, max, &self.tokenizer, FRAME_RATE)
-            })
-            .map_err(|e| e.to_string())?;
+        let cap = self.capitalize_first_letter && self.normalize.capitalizes_first_letter();
+        let planned =
+            ptts::plan::chunks_with(&self.tokenizer, text, self.normalize, group, FRAME_RATE, cap)
+                .and_then(|chunks| {
+                    ptts::plan::fit_with_word_limit_opts(
+                        chunks,
+                        fit_max,
+                        max,
+                        &self.tokenizer,
+                        FRAME_RATE,
+                        cap,
+                    )
+                })
+                .map_err(|e| e.to_string())?;
         let mut chunks = Vec::new();
         for chunk in planned.into_iter().filter(|c| !c.tokens.is_empty()) {
             // Only a single character that is too long is left uncut.

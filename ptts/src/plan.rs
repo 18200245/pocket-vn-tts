@@ -16,7 +16,7 @@
 
 use crate::Tokenizer;
 use crate::preprocess::Normalize;
-use crate::tts_model::{prepare_text_prompt, split_into_best_sentences};
+use crate::tts_model::{prepare_text_prompt_with, split_into_best_sentences_with};
 use crate::{Error, Result};
 
 /// Extra KV-cache entries reserved on top of the text tokens and the generated
@@ -152,7 +152,17 @@ pub struct Chunk {
 impl Chunk {
     /// Prepare and tokenize one piece of already normalized text.
     pub fn new(text: String, tokenizer: &dyn Tokenizer, frame_rate: f64) -> Result<Self> {
-        let (prepared, frames_after_eos) = prepare_text_prompt(&text);
+        Self::new_with(text, tokenizer, frame_rate, true)
+    }
+
+    /// As [`Self::new`], honoring `capitalize_first_letter` during prompt preparation.
+    pub fn new_with(
+        text: String,
+        tokenizer: &dyn Tokenizer,
+        frame_rate: f64,
+        capitalize_first_letter: bool,
+    ) -> Result<Self> {
+        let (prepared, frames_after_eos) = prepare_text_prompt_with(&text, capitalize_first_letter);
         let tokens = tokenizer.encode(&prepared)?;
         let frame_budget = frame_budget(tokens.len(), frame_rate);
         Ok(Self { text, tokens, frames_after_eos, frame_budget })
@@ -168,8 +178,8 @@ impl Chunk {
 ///
 /// The whole input is normalized first, since that rewrites the characters the sentence
 /// splitter looks for. Then whole sentences are grouped into chunks of up to `max_tokens`
-/// tokens ([`split_into_best_sentences`]); a single sentence longer than that stays one chunk.
-/// Each chunk is then prepared and tokenized on its own.
+/// tokens ([`crate::tts_model::split_into_best_sentences`]); a single sentence longer than that
+/// stays one chunk. Each chunk is then prepared and tokenized on its own.
 pub fn chunks(
     tokenizer: &dyn Tokenizer,
     text: &str,
@@ -177,10 +187,23 @@ pub fn chunks(
     max_tokens: usize,
     frame_rate: f64,
 ) -> Result<Vec<Chunk>> {
-    let text = normalize.apply(text);
-    let chunks = split_into_best_sentences(tokenizer, &text, Some(max_tokens))?
+    chunks_with(tokenizer, text, normalize, max_tokens, frame_rate, true)
+}
+
+/// As [`chunks`], honoring `capitalize_first_letter` for phoneme checkpoints.
+pub fn chunks_with(
+    tokenizer: &dyn Tokenizer,
+    text: &str,
+    normalize: Normalize,
+    max_tokens: usize,
+    frame_rate: f64,
+    capitalize_first_letter: bool,
+) -> Result<Vec<Chunk>> {
+    let cap = capitalize_first_letter && normalize.capitalizes_first_letter();
+    let text = normalize.try_apply(text)?;
+    let chunks = split_into_best_sentences_with(tokenizer, &text, Some(max_tokens), cap)?
         .into_iter()
-        .map(|text| Chunk::new(text, tokenizer, frame_rate))
+        .map(|text| Chunk::new_with(text, tokenizer, frame_rate, cap))
         .collect::<Result<Vec<_>>>()?;
     if chunks.is_empty() {
         return Err(Error::invalid_argument("nothing to synthesize: the text is empty"));
@@ -197,8 +220,8 @@ pub fn chunks(
 /// A chunk is cut at the sentence end nearest its middle, if it holds more than one sentence.
 /// Otherwise it is cut after the comma, semicolon or colon nearest its middle. Either way each
 /// side must keep a quarter of `max`: a piece of a few words reads badly. A piece cut after a
-/// comma keeps it, so [`prepare_text_prompt`] does not end it with a full stop, and the model does
-/// not read it as a finished sentence. A sentence with no such mark is cut at the word nearest its
+/// comma keeps it, so [`crate::tts_model::prepare_text_prompt`] does not end it with a full stop,
+/// and the model does not read it as a finished sentence. A sentence with no such mark is cut at the word nearest its
 /// middle, and that piece does get the full stop. Every piece starts with a capital letter, but
 /// otherwise holds the same words the sentence did. A single word longer than `max`, such as a
 /// long run of digits, is cut between its characters. Only a single character longer than `max`
@@ -212,6 +235,17 @@ pub fn fit(
     fit_with_word_limit(chunks, max, max, tokenizer, frame_rate)
 }
 
+/// As [`fit`], honoring `capitalize_first_letter` when preparing split chunks.
+pub fn fit_with(
+    chunks: Vec<Chunk>,
+    max: usize,
+    tokenizer: &dyn Tokenizer,
+    frame_rate: f64,
+    capitalize_first_letter: bool,
+) -> Result<Vec<Chunk>> {
+    fit_with_word_limit_opts(chunks, max, max, tokenizer, frame_rate, capitalize_first_letter)
+}
+
 /// Cut chunks toward `max` tokens while keeping a single word intact when it fits
 /// `word_limit`. Use this when the model accepts a longer word than the preferred
 /// chunk size. The result may contain single-word chunks over `max`, but never over
@@ -222,6 +256,18 @@ pub fn fit_with_word_limit(
     word_limit: usize,
     tokenizer: &dyn Tokenizer,
     frame_rate: f64,
+) -> Result<Vec<Chunk>> {
+    fit_with_word_limit_opts(chunks, max, word_limit, tokenizer, frame_rate, true)
+}
+
+/// As [`fit_with_word_limit`], honoring `capitalize_first_letter` when preparing split chunks.
+pub fn fit_with_word_limit_opts(
+    chunks: Vec<Chunk>,
+    max: usize,
+    word_limit: usize,
+    tokenizer: &dyn Tokenizer,
+    frame_rate: f64,
+    capitalize_first_letter: bool,
 ) -> Result<Vec<Chunk>> {
     let word_limit = word_limit.max(max);
     let mut fitted = Vec::with_capacity(chunks.len());
@@ -250,7 +296,7 @@ pub fn fit_with_word_limit(
             }
         };
         for half in halves.into_iter().rev() {
-            todo.push(Chunk::new(half, tokenizer, frame_rate)?);
+            todo.push(Chunk::new_with(half, tokenizer, frame_rate, capitalize_first_letter)?);
         }
     }
     Ok(fitted)
@@ -266,7 +312,18 @@ pub fn fit_or_error(
     tokenizer: &dyn Tokenizer,
     frame_rate: f64,
 ) -> Result<Vec<Chunk>> {
-    let chunks = fit(chunks, max, tokenizer, frame_rate)?;
+    fit_or_error_with(chunks, max, tokenizer, frame_rate, true)
+}
+
+/// As [`fit_or_error`], honoring `capitalize_first_letter` when preparing split chunks.
+pub fn fit_or_error_with(
+    chunks: Vec<Chunk>,
+    max: usize,
+    tokenizer: &dyn Tokenizer,
+    frame_rate: f64,
+    capitalize_first_letter: bool,
+) -> Result<Vec<Chunk>> {
+    let chunks = fit_with(chunks, max, tokenizer, frame_rate, capitalize_first_letter)?;
     if let Some(chunk) = chunks.iter().find(|chunk| chunk.tokens.len() > max) {
         return Err(Error::invalid_argument(format!(
             "a text chunk is {} tokens and cannot fit the {max}-token limit; shorten or split it",
@@ -317,6 +374,7 @@ pub fn max_tokens_for(room: usize, frame_rate: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tts_model::prepare_text_prompt;
 
     /// One token per word and per `.`, `!` or `?`, so sentence ends get their own ids as
     /// they do in the real tokenizer.
@@ -686,5 +744,21 @@ mod tests {
         let mut next = vec![1.0f32; len + 5];
         fade.apply(&mut next);
         assert_eq!(next, whole);
+    }
+
+    #[test]
+    fn chunks_with_preserves_ipa_case_across_splits() {
+        let tok = Words::default();
+        let ipa = "ɗˈa6t̪ lˈi6c hˈɔ6p. ŋˈa2j mˈaːj ɣˈy4j bˈaːɜw kˈaːɜw, ɲˈɛɜ bˈaː6n.";
+        let planned = chunks_with(&tok, ipa, Normalize::OFF, 4, 12.5, false).unwrap();
+        assert_eq!(planned.len(), 2);
+        assert!(planned[0].text.starts_with("ɗˈa6t̪"));
+        assert!(planned[1].text.starts_with("ŋˈa2j"));
+        let fitted = fit_or_error_with(planned, 5, &tok, 12.5, false).unwrap();
+        assert!(fitted.iter().all(|c| c.tokens.len() <= 5));
+        for piece in &fitted {
+            let (prep, _) = prepare_text_prompt_with(&piece.text, false);
+            assert_eq!(prep, prep.to_lowercase(), "IPA piece was upper-cased: {prep:?}");
+        }
     }
 }

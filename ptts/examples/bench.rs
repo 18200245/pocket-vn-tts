@@ -313,24 +313,27 @@ impl Bench<'_> {
         // Tokenize up front: the loop needs the tokens anyway, and the KV cache is sized from
         // them. The chunks are the ones `ptts` makes.
         let tokenizer = model.flow_lm.conditioner.tokenizer.as_deref().context("no tokenizer")?;
-        let chunks = ptts::plan::chunks(
+        let cap = cfg.capitalize_first_letter && self.1.capitalizes_first_letter();
+        let chunks = ptts::plan::chunks_with(
             tokenizer,
             &args.input,
             self.1,
             MAX_TOKENS_PER_CHUNK,
             cfg.mimi.frame_rate,
+            cap,
         )?;
-        let chunks = ptts::plan::fit_or_error(
+        let chunks = ptts::plan::fit_or_error_with(
             chunks,
             ptts::plan::MAX_FIT_TOKENS,
             tokenizer,
             cfg.mimi.frame_rate,
+            cap,
         )?;
 
         // Condition on the voice once. Every iteration clones the resulting state, which is
         // what a server does per request, so the measurement is of generation rather than of
         // repeated voice conditioning.
-        let voice_len = voice_emb.dim(1usize)?;
+        let voice_len = model.voice_prompt_len(voice_emb.dim(1usize)?);
         let seq_budget = chunks
             .iter()
             .map(|chunk| voice_len + chunk.tokens.len() + chunk.frame_budget)

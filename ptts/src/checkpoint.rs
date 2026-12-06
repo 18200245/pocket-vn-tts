@@ -112,6 +112,7 @@ impl Checkpoint {
         };
         let tokenizer = dir.join("tokenizer.json");
         let tokenizer = tokenizer.is_file().then_some(tokenizer);
+        crate::preprocess::register_sea_g2p_dict(dir.join(crate::preprocess::SEA_G2P_DICT_FILE));
         let mut voices = crate::loader::checkpoint_voices(&dir);
         voices.sort();
         Ok(Self { config, weights, tokenizer, voices, quant: options.quant })

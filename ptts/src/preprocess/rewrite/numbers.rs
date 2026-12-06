@@ -114,6 +114,7 @@ fn range(body: &str, lang: Lang) -> Option<String> {
         Lang::No => "til",
         Lang::Nl => "tot",
         Lang::Pl => "do",
+        Lang::Vi => "đến",
         // Finnish reads a range in two cases or with a pause: nothing to put between.
         _ => return None,
     };
@@ -184,6 +185,7 @@ pub(super) fn spell(s: &str, lang: Lang) -> String {
             "osiem",
             "dziewięć",
         ],
+        Lang::Vi => ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"],
     };
     let spoken = s.chars().filter(|&c| c != '-').map(|c| match c.to_digit(10) {
         Some(d) => words[d as usize].to_string(),
@@ -322,6 +324,7 @@ fn minus(lang: Lang) -> &'static str {
         Lang::Hi => "माइनस",
         Lang::Ja => "マイナス",
         Lang::Ko => "마이너스",
+        Lang::Vi => "âm",
         _ => "minus",
     }
 }
@@ -377,6 +380,7 @@ pub(super) fn scale_words(n: i64, scale: usize, lang: Lang) -> String {
         Lang::It => (["1 miliardo", "1 milione", "mille"], ["miliardi", "milioni", "mila"]),
         Lang::Nl => (["1 miljard", "1 miljoen", "duizend"], ["miljard", "miljoen", "duizend"]),
         Lang::Pl => (["miliard", "milion", "tysiąc"], ["miliardów", "milionów", "tysięcy"]),
+        Lang::Vi => (["1 tỷ", "1 triệu", "1 nghìn"], ["tỷ", "triệu", "nghìn"]),
         // Hindi, Japanese and Korean group differently: see `indian` and `myriads`.
         Lang::Hi | Lang::Ja | Lang::Ko => {
             return format!("{n} {}", ["billion", "million", "thousand"][scale]);

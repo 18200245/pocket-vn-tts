@@ -128,8 +128,10 @@ fn plan_chunks(
     cfg: &TTSConfig,
 ) -> Result<Vec<plan::Chunk>> {
     let frame_rate = cfg.mimi.frame_rate;
-    let chunks = plan::chunks(tokenizer, text, normalize, MAX_TOKENS_PER_CHUNK, frame_rate)?;
-    Ok(plan::fit_or_error(chunks, plan::MAX_FIT_TOKENS, tokenizer, frame_rate)?)
+    let cap = cfg.capitalize_first_letter && normalize.capitalizes_first_letter();
+    let chunks =
+        plan::chunks_with(tokenizer, text, normalize, MAX_TOKENS_PER_CHUNK, frame_rate, cap)?;
+    Ok(plan::fit_or_error_with(chunks, plan::MAX_FIT_TOKENS, tokenizer, frame_rate, cap)?)
 }
 
 /// The chunk currently being generated.
@@ -202,7 +204,7 @@ impl<Q: BackendQ<T = f32>> Engine<Q> {
             self.speaker_proj.as_ref(),
             &self.device,
         )?;
-        let frames = emb.dim(1usize)?;
+        let frames = self.model.voice_prompt_len(emb.dim(1usize)?);
         let mut state = self.model.init_flow_lm_state(1, frames)?;
         self.model.prompt_audio(&mut state, &emb)?;
         Ok(state.flow_lm_state.transformer_state)

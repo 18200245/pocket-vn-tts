@@ -350,6 +350,7 @@ fn main() -> Result<()> {
         },
         "voices": voices.iter().map(|(n, _, _)| n).collect::<Vec<_>>(),
         "languages": cfg.languages,
+        "capitalize_first_letter": cfg.capitalize_first_letter,
         "conditions": given,
         "files": files,
     });

@@ -33,6 +33,9 @@ half = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sea-g2p-rs = { workspace = true }
+
 [dev-dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }

@@ -1,0 +1,74 @@
+# Stage 2: Depth + CFG Distillation from 24-layer Teacher -> 6-layer Student for `xn-ptts`
+# Hardware profile: 1x NVIDIA A100 80GB VRAM (Google Colab Pro / Pro+)
+#
+# Bakes `distill_cfg_coef: 2.0` into the 6-layer Student while freezing `flow_net` and `out_eos`
+# from the Teacher, so `xn-ptts` synthesizes in a single unguided pass (`cfg_coef = 1.0`).
+#
+# Point `distill_teacher_weights` at the best checkpoint in `runs/vi_teacher_24l/`.
+# Optional 3x speedup on Colab A100: prebuild cached Teacher targets first with
+#   uv run python -m training.scripts.build_teacher_cache \
+#       finetune/configs/distill_vi_a100_student.yaml data/teacher_cache --rows 500000
+# and set `distill_teacher_cache: data/teacher_cache`.
+
+model_config: finetune/configs/vi_pocket_6l.yaml
+model_overrides:
+  flow_lm.lookup_table.n_bins: 4000
+  flow_lm.lookup_table.tokenizer_path: data/tokenizer.json
+
+start_from_pretrained: false
+distill_cfg_coef: 2.0
+distill_teacher_config: finetune/configs/vi_pocket_24l.yaml
+distill_teacher_overrides:
+  flow_lm.lookup_table.n_bins: 4000
+  flow_lm.lookup_table.tokenizer_path: data/tokenizer.json
+distill_teacher_weights: runs/vi_teacher_24l/checkpoint_00060000.pt
+distill_teacher_use_ema: true
+
+data:
+  train_jsonl: data/train_aligned.jsonl
+  valid_jsonl: data/valid_aligned.jsonl
+  max_duration_sec: 30.0
+  max_voice_prompt_sec: 5.0
+  loader_procs: 4
+  num_bucket_batches: 5
+  precompute: true
+
+flow:
+  type: lsd
+  kwargs: {}
+
+# Must stay 0.0 during distillation: the Student learns fully conditioned guided Teacher targets.
+text_dropout: 0.0
+voice_dropout: 0.0
+
+optim:
+  type: muon
+  lr: 4e-4
+  muon_lr: 0.005
+  weight_decay: 0.1
+  schedule: cosine
+  lr_min_ratio: 0.05
+  warmup_steps: 1000
+  max_norm: 1.0
+
+run_dir: runs/vi_student_6l
+batch_size: 64
+grad_accum_steps: 1
+max_steps: 40000
+ema_decay: 0.9999
+compile: true
+
+log_freq: 50
+valid_freq: 2000
+num_valid_batches: 25
+ckpt_freq: 2000
+num_ckpt_keep: 3
+
+sample_freq: 2000
+sample_temp: 0.3
+# Distilled student already has CFG=2.0 baked in, so sample at cfg_coef=1.0
+sample_cfg_coef: 1.0
+sample_sentences:
+  - "sˈin tʃˈaː2w vˈiɛ6t̪ nˈaːm! hˈom nˈaj tʃˈəː2j ɗˈɛ6p xwˈaːɜ."
+  - "bˈaː6n nˈaːm ɣˈy4j nˈam tʃˈam kˈaː vˈaː2w t̪ˈaː2j xwˈaː4n lˌuɜc tʃˈiɜn zˈəː2 bˈaː mˈyəj fˈuɜt̪ sˈaːɜŋ."
+  - "ˈe-ɲ tʃˌɔ ˈɛm hˈɔ4j ˈeɪ ˈaɪ nˈa2j kˈɔɜ tʃˈa6j tʃˈen dʒˈiː pˈiː jˈuː ˈaː mˈo6t̪ tʃˈam xˌoŋ?"

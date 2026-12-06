@@ -1,0 +1,74 @@
+# Stage 1: Fine-tune the 24-layer Teacher on multi-speaker Vietnamese (~11GB audio)
+# Hardware profile: 1x NVIDIA A100 80GB VRAM (Google Colab Pro / Pro+)
+#
+# Run inside the `pocket-tts` checkout:
+#   uv run python -m training.train finetune/configs/finetune_vi_a100_teacher.yaml
+
+model_config: finetune/configs/vi_pocket_24l.yaml
+model_overrides:
+  flow_lm.lookup_table.n_bins: 4000
+  flow_lm.lookup_table.tokenizer_path: data/tokenizer.json
+
+start_from_pretrained: true
+reset_text_embedding: true
+
+data:
+  train_jsonl: data/train_aligned.jsonl
+  valid_jsonl: data/valid_aligned.jsonl
+  max_duration_sec: 30.0
+  max_voice_prompt_sec: 5.0
+  prompt_trim_max_sec: 0.5
+  final_punct_dropout: 0.3
+  shuffle: true
+  # Tuned for 1x A100 80GB + ~11GB audio (~20k-60k utterances). If your corpus has fewer than
+  # 1,280 utterances, apply the values written in `data/recommended_training_params.json`.
+  loader_procs: 4
+  num_bucket_batches: 5
+  # Encodes Mimi latents once to disk on startup (~5-10 min on A100), accelerating steps ~4x.
+  precompute: true
+
+flow:
+  type: lsd
+  kwargs: {}
+
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+text_dropout: 0.2
+voice_dropout: 0.2
+
+optim:
+  type: muon
+  lr: 2e-4
+  muon_lr: 0.005
+  weight_decay: 0.1
+  schedule: cosine
+  lr_min_ratio: 0.1
+  warmup_steps: 1000
+  max_norm: 1.0
+
+run_dir: runs/vi_teacher_24l
+# 1x A100 80GB comfortably fits batch_size=64 in bf16 with expandable_segments:True.
+# If your dataset has many 25-30s utterances and hits >76GB VRAM, set batch_size: 32 and grad_accum_steps: 2.
+batch_size: 64
+grad_accum_steps: 1
+# For ~50-100h of Vietnamese speech at batch_size=64, 60k steps (~80-150 epochs) converges
+# alignment/WER by ~10k-15k steps and refines multi-speaker prosody through 40k-60k steps.
+max_steps: 60000
+stats_ema_steps: 1000
+ema_decay: 0.999
+compile: true
+
+log_freq: 50
+valid_freq: 2000
+num_valid_batches: 25
+ckpt_freq: 2000
+num_ckpt_keep: 3
+
+# Real `sea-g2p` Vietnamese IPA validation sentences written to `runs/vi_teacher_24l/samples/`
+sample_freq: 2000
+sample_temp: 0.3
+sample_cfg_coef: 2.0
+sample_sentences:
+  - "sˈin tʃˈaː2w vˈiɛ6t̪ nˈaːm! hˈom nˈaj tʃˈəː2j ɗˈɛ6p xwˈaːɜ."
+  - "bˈaː6n nˈaːm ɣˈy4j nˈam tʃˈam kˈaː vˈaː2w t̪ˈaː2j xwˈaː4n lˌuɜc tʃˈiɜn zˈəː2 bˈaː mˈyəj fˈuɜt̪ sˈaːɜŋ."
+  - "ˈe-ɲ tʃˌɔ ˈɛm hˈɔ4j ˈeɪ ˈaɪ nˈa2j kˈɔɜ tʃˈa6j tʃˈen dʒˈiː pˈiː jˈuː ˈaː mˈo6t̪ tʃˈam xˌoŋ?"

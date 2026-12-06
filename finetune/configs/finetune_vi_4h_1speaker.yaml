@@ -1,0 +1,78 @@
+# Single-stage fine-tune of the 6-layer Pocket TTS model on ~4 hours, 1 Vietnamese speaker
+# Hardware profile: 1x NVIDIA A100 80GB VRAM (Google Colab Pro / Pro+)
+#
+# Direct 6-layer fine-tuning trains in ~15-30 minutes on A100 and exports directly to `xn-ptts`
+# without needing a separate 24L -> 6L distillation stage.
+#
+# Run inside the `pocket-tts` checkout:
+#   python -m training.train finetune/configs/finetune_vi_4h_1speaker.yaml
+
+model_config: finetune/configs/vi_pocket_6l.yaml
+model_overrides:
+  flow_lm.lookup_table.n_bins: 1024
+  flow_lm.lookup_table.tokenizer_path: data/tokenizer.json
+
+start_from_pretrained: true
+reset_text_embedding: true
+
+data:
+  train_jsonl: data/train_aligned.jsonl
+  valid_jsonl: data/valid_aligned.jsonl
+  max_duration_sec: 30.0
+  max_voice_prompt_sec: 5.0
+  prompt_trim_max_sec: 0.5
+  final_punct_dropout: 0.3
+  shuffle: true
+  # Safe defaults for ~4h (~2,000-4,000 utterances). The Colab notebook automatically adjusts
+  # these from `data/recommended_training_params.json` if your dataset has fewer utterances.
+  loader_procs: 2
+  num_bucket_batches: 2
+  # Encodes Mimi latents once to disk on startup (~1-2 min on A100 for 4h audio).
+  precompute: true
+
+flow:
+  type: lsd
+  kwargs: {}
+
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+# Single-speaker 4h dataset: keep voice conditioning active (`voice_dropout: 0.0`) and light text
+# dropout (`0.1`) so optional CFG (`1.0-1.5`) remains stable without slowing convergence.
+text_dropout: 0.1
+voice_dropout: 0.0
+
+optim:
+  type: muon
+  lr: 2e-4
+  muon_lr: 0.005
+  weight_decay: 0.1
+  schedule: cosine
+  lr_min_ratio: 0.05
+  warmup_steps: 300
+  max_norm: 1.0
+
+run_dir: runs/vi_giongnunhe_6l
+# Effective batch size = 64 (32 * 2) works cleanly with valid splits >= 32 utterances.
+batch_size: 32
+grad_accum_steps: 2
+# ~4h (~3,000 clips) at effective batch size 64 is ~47 steps/epoch -> 8,000 steps (~170 epochs).
+# Listen to samples every 500 steps and pick the best checkpoint (usually 3,500-7,000 steps).
+max_steps: 8000
+stats_ema_steps: 500
+ema_decay: 0.999
+compile: true
+
+log_freq: 25
+valid_freq: 500
+num_valid_batches: 2
+ckpt_freq: 500
+num_ckpt_keep: 4
+
+# Real `sea-g2p` Vietnamese IPA validation sentences written to `runs/vi_giongnunhe_6l/samples/`
+sample_freq: 500
+sample_temp: 0.3
+sample_cfg_coef: 1.0
+sample_sentences:
+  - "mˈaː mˈon, sˈəː tˈa2ɲ tˈoŋ."
+  - "bˈiɛ4n mˈəj tʃˈu2ŋ tʃˈu2ŋ, sˈɔɜŋ kˈaː4 kˈuə6n tʃˈaː2w, tˈy2ŋ tˈwaː2 sˈəːn fˈɔŋ mˈuən hˈi2ɲ vˈaː6n tʃˈaː6ŋ."
+  - "sˈin tʃˈaː2w vˈiɛ6t̪ nˈaːm! hˈom nˈaj tʃˈəː2j ɗˈɛ6p xwˈaːɜ."

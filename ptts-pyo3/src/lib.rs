@@ -99,7 +99,7 @@ impl Tts {
     /// `lang` is required and keyword-only: the language text is normalized as
     /// before it is tokenized, one of `"en"`, `"fr"`, `"de"`, `"es"`, `"pt"`,
     /// `"ar"`, `"hi"`, `"ko"`, `"pl"`, `"sv"`, `"fi"`, `"no"`, `"it"`, `"nl"`,
-    /// or `"ja"`. Normalization makes the model noticeably
+    /// `"ja"`, or `"vi"`. Normalization makes the model noticeably
     /// better, but the spoken forms of `@`, `+` and `=` differ per language, so there is nothing safe
     /// to default to. `lang="none"` or `lang=None` hands text to the tokenizer
     /// as written, for callers that normalize it themselves.
@@ -596,7 +596,7 @@ fn normalization(lang: Option<&str>, rewrites: Option<&str>) -> PyResult<Normali
 #[pyfunction]
 #[pyo3(signature = (text, *, lang, rewrites = None))]
 fn normalize(text: &str, lang: Option<&str>, rewrites: Option<&str>) -> PyResult<String> {
-    Ok(normalization(lang, rewrites)?.apply(text).into_owned())
+    Ok(normalization(lang, rewrites)?.try_apply(text).py()?.into_owned())
 }
 
 /// Number of CPU threads used for tensor ops.

@@ -12,8 +12,10 @@
 //! the language is worse than doing nothing.
 
 mod rewrite;
+mod sea_g2p;
 
 pub use rewrite::{Rules, rewrite_word};
+pub use sea_g2p::{SEA_G2P_DICT_FILE, register_sea_g2p_dict};
 
 /// Spoken forms of the punctuation characters that are read aloud rather than dropped: `@`, `+`
 /// and `=` anywhere in the text, and the separators inside emails, URLs and codes.
@@ -194,6 +196,17 @@ pub const SPECIAL_CHARS_JA: SpecialChars = SpecialChars {
     underscore: "アンダーバー",
 };
 
+pub const SPECIAL_CHARS_VI: SpecialChars = SpecialChars {
+    at: "a còng",
+    plus: "cộng",
+    equals: "bằng",
+    colon: "hai chấm",
+    slash: "gạch chéo",
+    dash: "gạch ngang",
+    dot: "chấm",
+    underscore: "gạch dưới",
+};
+
 /// Language driving the spoken forms used by [`normalize_text`].
 ///
 /// Deliberately has no `Default`: the spoken forms differ per language, so a caller that has not
@@ -216,6 +229,7 @@ pub enum Lang {
     It,
     Nl,
     Ja,
+    Vi,
 }
 
 impl std::str::FromStr for Lang {
@@ -253,6 +267,7 @@ impl Lang {
         Lang::It,
         Lang::Nl,
         Lang::Ja,
+        Lang::Vi,
     ];
 
     /// The language code this variant parses from.
@@ -273,6 +288,7 @@ impl Lang {
             Lang::It => "it",
             Lang::Nl => "nl",
             Lang::Ja => "ja",
+            Lang::Vi => "vi",
         }
     }
 
@@ -293,6 +309,7 @@ impl Lang {
             Lang::It => &SPECIAL_CHARS_IT,
             Lang::Nl => &SPECIAL_CHARS_NL,
             Lang::Ja => &SPECIAL_CHARS_JA,
+            Lang::Vi => &SPECIAL_CHARS_VI,
         }
     }
 
@@ -311,6 +328,7 @@ impl Lang {
             Lang::It => "circa",
             Lang::Nl => "ongeveer",
             Lang::Ja => "約",
+            Lang::Vi => "khoảng",
         }
     }
 
@@ -330,6 +348,7 @@ impl Lang {
             Lang::It => "più o meno",
             Lang::Nl => "plus of min",
             Lang::Ja => "プラスマイナス",
+            Lang::Vi => "cộng trừ",
         }
     }
 
@@ -349,6 +368,7 @@ impl Lang {
             Lang::It => "amo",
             Lang::Nl => "hou van",
             Lang::Ja => "大好き",
+            Lang::Vi => "yêu",
         }
     }
 
@@ -367,6 +387,7 @@ impl Lang {
             Lang::No => "stjerne",
             Lang::Nl => "sterretje",
             Lang::Ja => "アスタリスク",
+            Lang::Vi => "sao",
         }
     }
 
@@ -432,6 +453,7 @@ impl Lang {
             Lang::Sv | Lang::No | Lang::Nl => "nummer",
             Lang::Fi | Lang::It => "numero",
             Lang::Ja => "番号",
+            Lang::Vi => "số",
         }
     }
 
@@ -461,6 +483,7 @@ impl Lang {
             (Lang::Nl, true) => "graad",
             (Lang::Nl, false) => "graden",
             (Lang::Ja, _) => "度",
+            (Lang::Vi, _) => "độ",
         }
     }
 
@@ -512,6 +535,9 @@ impl Lang {
                 "keer|gedeeld door|kleiner dan of gelijk aan|groter dan of gelijk aan|is niet gelijk aan|ongeveer|wortel van|oneindig|sigma|promille"
             }
             Lang::Ja => "かける|わる|以下|以上|ノットイコール|約|ルート|無限大|シグマ|パーミル",
+            Lang::Vi => {
+                "nhân|chia|nhỏ hơn hoặc bằng|lớn hơn hoặc bằng|khác|xấp xỉ|căn bậc hai của|vô cực|xích ma|phần nghìn"
+            }
         };
         row.split('|').nth(i)
     }
@@ -548,6 +574,8 @@ impl Lang {
             (Lang::Nl, None) => format!("{n} sterren"),
             (Lang::Ja, Some(of)) => format!("{of}つ星のうち{n}つ"),
             (Lang::Ja, None) => format!("星{n}つ"),
+            (Lang::Vi, Some(of)) => format!("{n} trên {of} sao"),
+            (Lang::Vi, None) => format!("{n} sao"),
         }
     }
 
@@ -592,6 +620,9 @@ impl Lang {
             (Lang::Nl, "3") => "tot de derde".into(),
             (Lang::Nl, n) => format!("tot de macht {n}"),
             (Lang::Ja, n) => format!("の{n}乗"),
+            (Lang::Vi, "2") => "bình phương".into(),
+            (Lang::Vi, "3") => "lập phương".into(),
+            (Lang::Vi, n) => format!("mũ {n}"),
         }
     }
 
@@ -638,6 +669,9 @@ impl Lang {
             Lang::Ja => {
                 "アルファ|ベータ|ガンマ|デルタ|イプシロン|ゼータ|イータ|シータ|イオタ|カッパ|ラムダ|ミュー|ニュー|クシー|オミクロン|パイ|ロー|シグマ|タウ|ウプシロン|ファイ|カイ|プサイ|オメガ"
             }
+            Lang::Vi => {
+                "an pha|bê ta|gam ma|đen ta|ép xi lon|dê ta|ê ta|thê ta|i ô ta|cáp pa|lam đa|muy|nuy|xi|ô mi crôn|pi|rô|xích ma|tô|úp xi lon|phi|khi|pxi|ô mê ga"
+            }
         };
         let name = names.split('|').nth(i)?;
         Some(match self {
@@ -655,6 +689,7 @@ impl Lang {
             // for these letters; a checkpoint that speaks the language must.
             Lang::It if "ìòÌÒ".contains(c) => None,
             Lang::Pl if "ąćęńśźżĄĆĘŃŚŹŻ".contains(c) => None,
+            Lang::Vi => None,
             Lang::Ar
             | Lang::Hi
             | Lang::Ko
@@ -683,6 +718,7 @@ impl Lang {
             Lang::Fi => "pilkku",
             Lang::It => "virgola",
             Lang::Ja => "点",
+            Lang::Vi => "phẩy",
         }
     }
 }
@@ -742,9 +778,38 @@ impl Normalize {
         }
     }
 
+    /// Whether prompt preparation should upper-case the first character of each chunk.
+    ///
+    /// `false` for [`Lang::Vi`], whose normalizer emits `sea-g2p` IPA phonemes (`ɗ`, `ŋ`, `ɲ`,
+    /// `ɣ`) that must stay lowercase regardless of whether the caller passed `TTSConfig`.
+    pub const fn capitalizes_first_letter(self) -> bool {
+        !matches!(self.lang, Some(Lang::Vi))
+    }
+
+    /// Check up front that any external resource this policy needs (such as `sea_g2p.bin` for
+    /// [`Lang::Vi`]) is available on this target and machine.
+    pub fn ensure_ready(self) -> crate::Result<()> {
+        if self.lang == Some(Lang::Vi) {
+            return sea_g2p::ensure_ready();
+        }
+        Ok(())
+    }
+
+    /// Normalize `text`, returning an error when an external G2P resource (such as `sea_g2p.bin`
+    /// for [`Lang::Vi`]) is missing or unsupported on this target.
+    pub fn try_apply<'a>(self, text: &'a str) -> crate::Result<std::borrow::Cow<'a, str>> {
+        match self.lang {
+            None => Ok(std::borrow::Cow::Borrowed(text)),
+            Some(Lang::Vi) => Ok(std::borrow::Cow::Owned(sea_g2p::phonemize_vi(text, self.rules)?)),
+            Some(lang) => Ok(std::borrow::Cow::Owned(normalize_text(text, lang, self.rules))),
+        }
+    }
+
     /// Normalize `text`, or hand it back untouched when this is [`Self::OFF`].
     ///
-    /// Borrows when off, so opting out costs no allocation per request.
+    /// Borrows when off, so opting out costs no allocation per request. For [`Lang::Vi`], prefer
+    /// [`Self::ensure_ready`] at load time or [`Self::try_apply`] per request so a missing
+    /// `sea_g2p.bin` surfaces as an error.
     pub fn apply<'a>(self, text: &'a str) -> std::borrow::Cow<'a, str> {
         match self.lang {
             None => std::borrow::Cow::Borrowed(text),
@@ -1088,6 +1153,12 @@ fn is_single_quote(c: char) -> bool {
 /// Then each word goes to the `rules`, and `@` and `+` are spelled out only in the words no rule
 /// claimed, since the email and phone rules read them.
 pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+    if lang == Lang::Vi {
+        return sea_g2p::phonemize_vi(input, rules).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "sea-g2p unavailable in normalize_text");
+            input.trim().to_string()
+        });
+    }
     let mut res = StringAppender::new();
     let mut chars = input.chars().peekable();
     let mut prev = None;
