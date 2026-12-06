@@ -398,9 +398,12 @@ def export_speaker_voices_with_pocket_mimi(
         max_samples = 24000 * 10
         mono = mono[:max_samples]
         wav_t = torch.from_numpy(mono).view(1, 1, -1).to(dev)
+        in_dim = int(speaker_proj.shape[1])
         with torch.no_grad():
-            latents = mimi.encode_to_latent(wav_t)  # [1, C, T]
-            emb = torch.matmul(latents.transpose(1, 2).contiguous().float(), speaker_proj.t())
+            latents = mimi.encode_to_latent(wav_t)
+            if latents.ndim == 3 and latents.shape[-1] != in_dim and latents.shape[1] == in_dim:
+                latents = latents.transpose(1, 2)
+            emb = torch.matmul(latents.contiguous().float(), speaker_proj.t())
             emb_cpu = emb.cpu().contiguous()  # [1, T, d_model]
 
         safe_name = _sanitize_voice_name(spk_id)
