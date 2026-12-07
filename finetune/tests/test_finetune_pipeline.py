@@ -394,16 +394,17 @@ def test_yaml_configs_and_colab_notebook_are_valid():
     assert sp_cfg["model_overrides"]["flow_lm.lookup_table.n_bins"] == 1024
     assert sp_cfg["batch_size"] * sp_cfg["grad_accum_steps"] >= 64
 
-    for nb_name in (
-        "colab_a100_vietnamese_tts.ipynb",
-        "colab_a100_giongnunhe_4h.ipynb",
-        "kaggle_giongnunhe_4h.ipynb",
+    for nb_name, min_cells in (
+        ("colab_a100_vietnamese_tts.ipynb", 8),
+        ("colab_a100_giongnunhe_4h.ipynb", 8),
+        ("kaggle_giongnunhe_4h.ipynb", 8),
+        ("colab_infer_vi.ipynb", 6),
     ):
         nb_path = REPO_ROOT / "finetune" / nb_name
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         assert nb["nbformat"] == 4
         code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
-        assert len(code_cells) >= 8
+        assert len(code_cells) >= min_cells
         for cell in code_cells:
             # Strip shell/magic lines (including backslash continuations) and parse Python syntax
             lines = []
