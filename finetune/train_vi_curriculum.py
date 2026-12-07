@@ -46,6 +46,13 @@ RE_SAVED_CKPT = re.compile(r"saved\s+(.+?checkpoint_(\d+)\.pt)")
 RE_EXPORTED_ST = re.compile(r"exported pocket-tts weights to\s+(\S+\.safetensors)")
 
 
+def _is_flow_lm_weight_key(key: str) -> bool:
+    """Return True only for `FlowLMModel` parameter keys (excluding `TrainableTTS.flow.*` loss nets)."""
+    if key.startswith(("flow.", "flow_lm.flow.")):
+        return False
+    return key.startswith("flow_lm.")
+
+
 def build_merged_pocket_safetensors(
     ckpt_pt_path: Path,
     mimi_source_safetensors: Path,
@@ -57,14 +64,12 @@ def build_merged_pocket_safetensors(
     flow_state: dict[str, torch.Tensor] = {}
     raw_model = payload.get("model", payload)
     for k, v in raw_model.items():
-        if isinstance(v, torch.Tensor):
-            key = k if k.startswith("flow_lm.") else f"flow_lm.{k}"
-            flow_state[key] = v.detach().cpu().contiguous()
+        if isinstance(v, torch.Tensor) and _is_flow_lm_weight_key(k):
+            flow_state[k] = v.detach().cpu().contiguous()
     if use_ema and isinstance(payload.get("ema"), dict):
         for k, v in payload["ema"].items():
-            if isinstance(v, torch.Tensor):
-                key = k if k.startswith("flow_lm.") else f"flow_lm.{k}"
-                flow_state[key] = v.detach().cpu().contiguous()
+            if isinstance(v, torch.Tensor) and _is_flow_lm_weight_key(k):
+                flow_state[k] = v.detach().cpu().contiguous()
 
     base_tensors = safetensors.torch.load_file(str(mimi_source_safetensors))
     merged: dict[str, torch.Tensor] = {
@@ -193,19 +198,28 @@ def build_curriculum_configs(
 
 
 def resolve_phase_best_weights(phase_dir: Path) -> Path:
-    """Pick `best_valid_model.safetensors` if available, else `model.safetensors`."""
+    """Pick `best_valid_model.safetensors` if available, else `model.safetensors`, stripping training-only keys."""
     best_st = phase_dir / "best_valid_model.safetensors"
     last_st = phase_dir / "model.safetensors"
+    src = best_st if best_st.is_file() else (last_st if last_st.is_file() else None)
+    if src is None:
+        raise FileNotFoundError(
+            f"Neither best_valid_model.safetensors nor model.safetensors found in {phase_dir}"
+        )
     target = phase_dir / "best_or_last_model.safetensors"
-    if best_st.is_file():
-        shutil.copy2(best_st, target)
-        return target
-    if last_st.is_file():
-        shutil.copy2(last_st, target)
-        return target
-    raise FileNotFoundError(
-        f"Neither best_valid_model.safetensors nor model.safetensors found in {phase_dir}"
-    )
+    tensors = safetensors.torch.load_file(str(src))
+    cleaned = {
+        k: v.detach().cpu().contiguous()
+        for k, v in tensors.items()
+        if not k.startswith(("flow.", "flow_lm.flow."))
+    }
+    if len(cleaned) != len(tensors):
+        tmp_out = target.with_suffix(".tmp.safetensors")
+        safetensors.torch.save_file(cleaned, str(tmp_out))
+        tmp_out.replace(target)
+    else:
+        shutil.copy2(src, target)
+    return target
 
 
 def _latest_ckpt_step(phase_dir: Path) -> int:

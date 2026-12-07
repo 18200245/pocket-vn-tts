@@ -640,10 +640,14 @@ def test_split_vietnamese_clauses_and_curriculum_builder(tmp_path: Path):
 
     ema_bos = torch.full_like(mock_st["flow_lm.bos_emb"], 3.1415)
     ckpt_pt = tmp_path / "checkpoint_00001000.pt"
+    ckpt_model = {k: v for k, v in mock_st.items() if k.startswith("flow_lm.")}
+    # Simulate TrainableTTS training-only LSD weighting net keys inside checkpoint.pt
+    ckpt_model["flow.w_s_t.0.weight"] = torch.randn(4, 4)
+    ckpt_model["flow.w_s_t.0.bias"] = torch.randn(4)
     torch.save(
         {
-            "model": {k: v for k, v in mock_st.items() if k.startswith("flow_lm.")},
-            "ema": {"flow_lm.bos_emb": ema_bos},
+            "model": ckpt_model,
+            "ema": {"flow_lm.bos_emb": ema_bos, "flow.w_s_t.0.weight": torch.randn(4, 4)},
         },
         ckpt_pt,
     )
@@ -652,3 +656,4 @@ def test_split_vietnamese_clauses_and_curriculum_builder(tmp_path: Path):
     loaded = safetensors.torch.load_file(str(merged_out))
     assert "mimi.encoder.model.0.conv.weight" in loaded
     assert torch.allclose(loaded["flow_lm.bos_emb"], ema_bos)
+    assert not any(k.startswith(("flow.", "flow_lm.flow.")) for k in loaded)
