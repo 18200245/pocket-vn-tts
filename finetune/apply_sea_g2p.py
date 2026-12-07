@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -132,15 +134,104 @@ class SentenceContextIPAMapper:
         return " ".join(fallback), fallback
 
 
+@dataclass(frozen=True)
+class AlignmentFilterConfig:
+    """Quality filter and boundary padding rules for CTC-aligned Vietnamese utterances."""
+
+    enabled: bool = True
+    max_unaligned_ratio: float = 0.10
+    max_leading_gap_sec: float = 2.5
+    max_trailing_gap_sec: float = 2.5
+    min_words_per_sec: float = 0.8
+    max_words_per_sec: float = 9.0
+    tail_pad_sec: float = 0.12
+
+
+def validate_and_pad_alignment(
+    entry: dict[str, Any],
+    cfg: AlignmentFilterConfig = AlignmentFilterConfig(),
+) -> tuple[dict[str, Any] | None, str]:
+    """Validate CTC word timestamps and pad the final syllable tail so Vietnamese codas are not clipped.
+
+    Returns `(updated_entry, "ok")` when valid, or `(None, reason)` when rejected.
+    """
+    words = entry.get("words")
+    if not words or len(words) < 2:
+        return None, "too_few_words"
+
+    duration_raw = entry.get("duration")
+    duration = float(duration_raw) if duration_raw is not None else None
+
+    if cfg.enabled:
+        first_start = words[0].get("start")
+        first_end = words[0].get("end")
+        last_start = words[-1].get("start")
+        last_end = words[-1].get("end")
+        if first_start is None or first_end is None or last_start is None or last_end is None:
+            return None, "missing_boundary_timestamp"
+
+        unaligned = 0
+        prev_start = -1.0
+        for w in words:
+            ws = w.get("start")
+            we = w.get("end")
+            if ws is None or we is None:
+                unaligned += 1
+                continue
+            ws_f = float(ws)
+            we_f = float(we)
+            if we_f < ws_f or ws_f < -1e-3:
+                return None, "invalid_word_span"
+            if ws_f + 0.05 < prev_start:
+                return None, "non_monotonic_timestamps"
+            prev_start = ws_f
+
+        if (unaligned / float(len(words))) > cfg.max_unaligned_ratio:
+            return None, "high_unaligned_ratio"
+
+        first_s = float(first_start)
+        last_e = float(last_end)
+        if first_s > cfg.max_leading_gap_sec:
+            return None, "excessive_leading_gap"
+        if duration is not None and duration > 0.0:
+            if (duration - last_e) > cfg.max_trailing_gap_sec:
+                return None, "excessive_trailing_gap"
+
+        if len(words) >= 4:
+            span = max(0.2, last_e - first_s)
+            wps = len(words) / span
+            if wps < cfg.min_words_per_sec or wps > cfg.max_words_per_sec:
+                return None, "abnormal_speaking_rate"
+
+    # Pad only the final word's `end` timestamp so `loader.py` (`last + 0.2s`) never clips
+    # unreleased Vietnamese codas (`-p, -t, -c, -ch, -m, -n, -ng, -nh`) or falling tones,
+    # without shifting any mid-utterance `0.5 * (prev["end"] + cur["start"])` cut point.
+    padded_words = [dict(w) for w in words]
+    if cfg.tail_pad_sec > 0.0 and padded_words[-1].get("end") is not None:
+        raw_end = float(padded_words[-1]["end"])
+        padded_end = raw_end + cfg.tail_pad_sec
+        if duration is not None and duration > 0.0:
+            padded_end = max(raw_end, min(duration, padded_end))
+        padded_words[-1]["end"] = round(padded_end, 4)
+
+    out = dict(entry)
+    out["words"] = padded_words
+    return out, "ok"
+
+
 def align_entry_words_with_ipa(
     entry: dict[str, Any],
     mapper: SentenceContextIPAMapper,
     precomputed_ipa: str | None = None,
+    filter_cfg: AlignmentFilterConfig | None = None,
 ) -> dict[str, Any] | None:
     """Update `entry['transcript']` and `entry['words'][k]['word']` with contextual IPA."""
-    words = entry.get("words")
-    if not words or len(words) < 2:
+    checked, _ = validate_and_pad_alignment(
+        entry, filter_cfg if filter_cfg is not None else AlignmentFilterConfig()
+    )
+    if checked is None:
         return None
+    words = checked["words"]
 
     norm_text = entry.get("norm_text")
     if not norm_text:
@@ -192,7 +283,7 @@ def align_entry_words_with_ipa(
     if not joined_transcript:
         return None
 
-    out = dict(entry)
+    out = dict(checked)
     out["words"] = new_words
     out["transcript"] = joined_transcript
     return out
@@ -246,8 +337,10 @@ def convert_aligned_manifest(
     input_jsonl: Path,
     output_jsonl: Path,
     mapper: SentenceContextIPAMapper,
+    filter_cfg: AlignmentFilterConfig | None = None,
 ) -> list[str]:
     """Convert one aligned orthographic JSONL manifest into a `sea-g2p` IPA JSONL manifest."""
+    active_filter = filter_cfg if filter_cfg is not None else AlignmentFilterConfig()
     raw_entries: list[dict[str, Any]] = []
     norm_texts: list[str] = []
 
@@ -272,22 +365,40 @@ def convert_aligned_manifest(
 
     output_jsonl.parent.mkdir(parents=True, exist_ok=True)
     kept_transcripts: list[str] = []
-    dropped = 0
+    drop_reasons: Counter[str] = Counter()
 
     with open(output_jsonl, "w", encoding="utf-8") as fout:
         for entry, full_ipa in zip(raw_entries, batch_ipas):
-            converted = align_entry_words_with_ipa(entry, mapper, precomputed_ipa=full_ipa)
+            checked, reason = validate_and_pad_alignment(entry, active_filter)
+            if checked is None:
+                drop_reasons[reason] += 1
+                continue
+            converted = align_entry_words_with_ipa(
+                checked,
+                mapper,
+                precomputed_ipa=full_ipa,
+                filter_cfg=AlignmentFilterConfig(enabled=False, tail_pad_sec=0.0),
+            )
             if converted is None:
-                dropped += 1
+                drop_reasons["ipa_word_mismatch"] += 1
                 continue
             fout.write(json.dumps(converted, ensure_ascii=False) + "\n")
             kept_transcripts.append(converted["transcript"])
 
+    # Invalidate any stale precomputed Mimi latents manifest derived from an older `output_jsonl`
+    # (`pocket-tts`'s `ensure_train_latents` only hashes Mimi weights, not manifest contents).
+    stale_latents = output_jsonl.with_name(f"{output_jsonl.stem}_latents{output_jsonl.suffix}")
+    stale_meta = stale_latents.with_suffix(".meta.json")
+    stale_latents.unlink(missing_ok=True)
+    stale_meta.unlink(missing_ok=True)
+
+    dropped_total = sum(drop_reasons.values())
     logger.info(
-        "Wrote %d IPA-aligned utterances to %s (dropped %d unalignable)",
+        "Wrote %d IPA-aligned utterances to %s (dropped %d: %s)",
         len(kept_transcripts),
         output_jsonl,
-        dropped,
+        dropped_total,
+        dict(drop_reasons) if drop_reasons else "none",
     )
     return kept_transcripts
 
@@ -333,12 +444,41 @@ def main() -> None:
         default=Path("data/recommended_training_params.json"),
         help="Output JSON with safe batch/bucket/vocab settings for this dataset size",
     )
+    parser.add_argument(
+        "--max-leading-gap",
+        type=float,
+        default=2.5,
+        help="Drop utterances whose first aligned word starts later than this many seconds",
+    )
+    parser.add_argument(
+        "--max-trailing-gap",
+        type=float,
+        default=2.5,
+        help="Drop utterances with more than this many seconds of unaligned trailing audio",
+    )
+    parser.add_argument(
+        "--tail-pad-sec",
+        type=float,
+        default=0.12,
+        help="Extra tail padding (s) added to the final aligned word so Vietnamese codas are not clipped",
+    )
+    parser.add_argument(
+        "--no-alignment-filter",
+        action="store_true",
+        help="Disable CTC timestamp quality filtering",
+    )
     args = parser.parse_args()
 
+    filter_cfg = AlignmentFilterConfig(
+        enabled=not args.no_alignment_filter,
+        max_leading_gap_sec=args.max_leading_gap,
+        max_trailing_gap_sec=args.max_trailing_gap,
+        tail_pad_sec=args.tail_pad_sec,
+    )
     mapper = SentenceContextIPAMapper()
-    train_texts = convert_aligned_manifest(args.train_in, args.train_out, mapper)
+    train_texts = convert_aligned_manifest(args.train_in, args.train_out, mapper, filter_cfg)
     valid_texts = (
-        convert_aligned_manifest(args.valid_in, args.valid_out, mapper)
+        convert_aligned_manifest(args.valid_in, args.valid_out, mapper, filter_cfg)
         if args.valid_in.exists()
         else []
     )

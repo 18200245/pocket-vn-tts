@@ -83,6 +83,9 @@ struct Tts {
     /// Voice for calls that name none. `SynthBuilder` picks its own during
     /// `build()`, which is before the voices below are registered.
     default_voice: Option<String>,
+    /// Optional per-instance chunk token cap forwarded to `SpeechOptions::max_tokens_per_chunk`
+    /// so single oversized sentences are cut at clause marks too.
+    default_max_tokens_per_chunk: Option<usize>,
     /// Where a voice the checkpoint does not have is looked up, and downloaded on first use.
     catalog: Option<Arc<VoiceCatalog>>,
 }
@@ -123,6 +126,7 @@ impl Tts {
         seed = 4242424242424242,
         cfg_coef = None,
         eos_threshold = None,
+        max_tokens_per_chunk = None,
         *,
         lang,
         rewrites = None,
@@ -142,6 +146,7 @@ impl Tts {
         seed: u64,
         cfg_coef: Option<f32>,
         eos_threshold: Option<f32>,
+        max_tokens_per_chunk: Option<usize>,
         lang: Option<&str>,
         rewrites: Option<&str>,
         conditions: Option<HashMap<String, Bound<'_, PyAny>>>,
@@ -149,6 +154,11 @@ impl Tts {
         config: Option<String>,
         revision: Option<String>,
     ) -> PyResult<Self> {
+        if max_tokens_per_chunk == Some(0) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "max_tokens_per_chunk must be >= 1",
+            ));
+        }
         let conditions = conditions
             .unwrap_or_default()
             .into_iter()
@@ -202,6 +212,9 @@ impl Tts {
             if let Some(eos_threshold) = eos_threshold {
                 builder = builder.eos_threshold(eos_threshold);
             }
+            if let Some(max_tokens) = max_tokens_per_chunk {
+                builder = builder.max_tokens_per_chunk(max_tokens);
+            }
             for (name, value) in conditions {
                 builder = builder.condition(name, value);
             }
@@ -211,7 +224,12 @@ impl Tts {
                 Some(name) => Some(known_voice(catalog.as_deref(), &mut synth, &name)?),
                 None => None,
             };
-            Ok(Self { inner: Arc::new(Mutex::new(synth)), default_voice: voice, catalog })
+            Ok(Self {
+                inner: Arc::new(Mutex::new(synth)),
+                default_voice: voice,
+                default_max_tokens_per_chunk: max_tokens_per_chunk,
+                catalog,
+            })
         })?;
         if let Some(warning) = normalize.language_warning(tts.lock()?.languages()) {
             let warning = std::ffi::CString::new(warning).expect("no NUL in a warning");
@@ -275,7 +293,8 @@ impl Tts {
     }
 
     /// Synthesize `text` and return the waveform as a 1-D float32 array.
-    #[pyo3(signature = (text, *, voice=None, temperature=None, seed=None, cfg_coef=None))]
+    #[pyo3(signature = (text, *, voice=None, temperature=None, seed=None, cfg_coef=None, max_tokens_per_chunk=None))]
+    #[allow(clippy::too_many_arguments)]
     fn synth<'py>(
         &self,
         py: Python<'py>,
@@ -284,8 +303,9 @@ impl Tts {
         temperature: Option<f32>,
         seed: Option<u64>,
         cfg_coef: Option<f32>,
+        max_tokens_per_chunk: Option<usize>,
     ) -> PyResult<Bound<'py, PyArray1<f32>>> {
-        let opts = self.opts(voice, temperature, seed, cfg_coef);
+        let opts = self.opts(voice, temperature, seed, cfg_coef, max_tokens_per_chunk)?;
         let stream = self.start(py, text, &opts)?;
         let pcm = drain(py, stream)?;
         Ok(PyArray1::from_vec(py, pcm))
@@ -293,7 +313,7 @@ impl Tts {
 
     /// Synthesize `text` straight to a mono 16-bit WAV file, returning its
     /// duration in seconds.
-    #[pyo3(signature = (path, text, *, voice=None, temperature=None, seed=None, cfg_coef=None))]
+    #[pyo3(signature = (path, text, *, voice=None, temperature=None, seed=None, cfg_coef=None, max_tokens_per_chunk=None))]
     #[allow(clippy::too_many_arguments)]
     fn save(
         &self,
@@ -304,8 +324,9 @@ impl Tts {
         temperature: Option<f32>,
         seed: Option<u64>,
         cfg_coef: Option<f32>,
+        max_tokens_per_chunk: Option<usize>,
     ) -> PyResult<f64> {
-        let opts = self.opts(voice, temperature, seed, cfg_coef);
+        let opts = self.opts(voice, temperature, seed, cfg_coef, max_tokens_per_chunk)?;
         let stream = self.start(py, text, &opts)?;
         let sample_rate = stream.sample_rate();
         let pcm = drain(py, stream)?;
@@ -319,7 +340,8 @@ impl Tts {
     /// The returned object is an iterator. Generation pauses once its bounded buffers
     /// fill if it is unread, and resumes as chunks are consumed. Closing or dropping it
     /// stops generation and waits for its worker threads to finish.
-    #[pyo3(signature = (text, *, voice=None, temperature=None, seed=None, cfg_coef=None))]
+    #[pyo3(signature = (text, *, voice=None, temperature=None, seed=None, cfg_coef=None, max_tokens_per_chunk=None))]
+    #[allow(clippy::too_many_arguments)]
     fn stream(
         &self,
         py: Python<'_>,
@@ -328,8 +350,9 @@ impl Tts {
         temperature: Option<f32>,
         seed: Option<u64>,
         cfg_coef: Option<f32>,
+        max_tokens_per_chunk: Option<usize>,
     ) -> PyResult<AudioStream> {
-        let opts = self.opts(voice, temperature, seed, cfg_coef);
+        let opts = self.opts(voice, temperature, seed, cfg_coef, max_tokens_per_chunk)?;
         let stream = self.start(py, text, &opts)?;
         Ok(AudioStream { inner: Mutex::new(Some(stream)) })
     }
@@ -419,15 +442,21 @@ impl Tts {
         temperature: Option<f32>,
         seed: Option<u64>,
         cfg_coef: Option<f32>,
-    ) -> SpeechOptions {
-        SpeechOptions {
+        max_tokens_per_chunk: Option<usize>,
+    ) -> PyResult<SpeechOptions> {
+        if max_tokens_per_chunk == Some(0) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "max_tokens_per_chunk must be >= 1",
+            ));
+        }
+        Ok(SpeechOptions {
             voice: voice.or_else(|| self.default_voice.clone()),
             temperature,
             seed,
             cfg_coef,
-            max_tokens_per_chunk: None,
+            max_tokens_per_chunk: max_tokens_per_chunk.or(self.default_max_tokens_per_chunk),
             post_process: None,
-        }
+        })
     }
 
     /// Start a generation with the lock taken *inside* `py.detach`. Holding it

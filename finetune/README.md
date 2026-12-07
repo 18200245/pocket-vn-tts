@@ -14,8 +14,9 @@ Thư mục này chứa trọn bộ công cụ tiền xử lý dữ liệu, cấu
 | File | Vai trò |
 |---|---|
 | [prepare_dataset.py](prepare_dataset.py) | Quét thư mục đa giọng đọc hoặc manifest `.jsonl/.csv/.tsv`, chạy `Normalizer(lang="vi").audit()` + `normalize_batch(punc_norm=True)`, lọc thời lượng `2.2s - 30.0s`, chuẩn hóa audio sang `24kHz mono WAV`, chia tập `train`/`valid` phân tầng theo từng speaker và chọn mẫu giọng chuẩn (`reference_voices.json`). |
-| [apply_sea_g2p.py](apply_sea_g2p.py) | Chạy `G2P(lang="vi")` trên **toàn bộ câu** để bảo toàn ngữ cảnh Việt - Anh (`propagate_language`) rồi ánh xạ chính xác từng từ (bao gồm cả từ ghép OOV đa âm tiết như `vietin -> vˈi ˈɛtɪn`) vào mốc thời gian `words` từ CTC Forced Alignment. |
-| [train_vi_tokenizer.py](train_vi_tokenizer.py) | Huấn luyện SentencePiece Unigram (`vocab_size=4000`, `character_coverage=1.0`, `user_defined_symbols=[".", "!", "?", ","]`) và xuất `tokenizer.json` kèm kiểm tra đối chiếu 100% token IDs và dấu ngắt câu độc lập. |
+| [apply_sea_g2p.py](apply_sea_g2p.py) | Chạy `G2P(lang="vi")` trên **toàn bộ câu** để bảo toàn ngữ cảnh Việt - Anh (`propagate_language`), hậu kiểm chất lượng CTC Alignment (lọc câu lệch transcript/thiếu biên, bù `+0.12s` đuôi âm tiết cuối Tiếng Việt) và ánh xạ chính xác từng từ vào `words`. |
+| [train_vi_tokenizer.py](train_vi_tokenizer.py) | Huấn luyện SentencePiece Unigram gom **nguyên âm tiết IPA** (`split_by_unicode_script=False`, `split_by_number=False`, `split_digits=False`, `max_sentencepiece_length=16`, mật độ `~1.4 token/chữ`) và xuất `tokenizer.json` khớp 100% token IDs. |
+| [train_vi_curriculum.py](train_vi_curriculum.py) | Bộ điều phối huấn luyện 3 pha chống lặp/mất chữ và chống overfit (Pha 1 Warmup bảng nhúng IPA -> Pha 2 Fine-tune `muon_lr=5e-4` tự lưu `best_valid_model.safetensors` -> Pha 3 Self-CFG Distillation nướng `CFG=1.5` vào thẳng model 6 lớp). |
 | [configs/vi_pocket_24l.yaml](configs/vi_pocket_24l.yaml) | Cấu hình kiến trúc Teacher 24 lớp (`d_model=1024`, `capitalize_first_letter: false`). |
 | [configs/vi_pocket_6l.yaml](configs/vi_pocket_6l.yaml) | Cấu hình kiến trúc Student 6 lớp tốc độ cao cho suy luận CPU/GPU/WASM. |
 | [configs/finetune_vi_a100_teacher.yaml](configs/finetune_vi_a100_teacher.yaml) | Cấu hình Stage 1 trên A100 80GB (`batch_size: 64`, `reset_text_embedding: true`, `lr: 2e-4`, `precompute: true`, `compile: true`). |

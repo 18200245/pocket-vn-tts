@@ -416,6 +416,7 @@ impl<Q: BackendQ> SynthOf<Q> {
             temperature: settings.temperature,
             seed: settings.seed,
             max_tokens_per_chunk: settings.max_tokens_per_chunk,
+            max_fit_tokens: self.cfg.max_fit_tokens(),
             base,
             cfg_base,
             seq_budget,
@@ -775,7 +776,7 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
 
     fn session_default(&self, opts: &SpeechOptions) -> Result<Session> {
         let settings = resolve(&self.defaults, opts)?;
-        let tokens = settings.max_tokens_per_chunk.min(plan::MAX_FIT_TOKENS);
+        let tokens = settings.max_tokens_per_chunk.min(self.cfg.max_fit_tokens());
         let prompt = match self.voice_for(settings.voice.as_deref())? {
             Some((_, voice)) => voice.emb.dim(1usize)?,
             None => 0,
@@ -799,6 +800,10 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
         rng: Box<dyn crate::flow_lm::Rng + Send>,
     ) -> Result<SpeechStream> {
         let settings = resolve(&self.defaults, opts)?;
+        let fit_cap = match opts.max_tokens_per_chunk {
+            Some(explicit) => explicit.max(1).min(self.cfg.max_fit_tokens()),
+            None => self.cfg.max_fit_tokens(),
+        };
         let chunks = plan_chunks(
             &self.model,
             self.cfg.mimi.frame_rate,
@@ -806,7 +811,7 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
             settings.max_tokens_per_chunk,
             self.normalize,
             self.cfg.capitalize_first_letter,
-            Some(plan::MAX_FIT_TOKENS),
+            Some(fit_cap),
         )?;
         // A one-shot call is a session sized to this text and dropped afterwards,
         // so there is one generation path rather than two. The voice prompt gets its
@@ -896,6 +901,7 @@ struct SessionOf<Q: BackendQ> {
     temperature: f32,
     seed: u64,
     max_tokens_per_chunk: usize,
+    max_fit_tokens: usize,
     base: TTSState<Q>,
     cfg_base: Option<(f32, TTSState<Q>)>,
     seq_budget: usize,
@@ -926,7 +932,7 @@ impl<Q: BackendQ> SessionOf<Q> {
         // The budget is fixed, so a sentence too long for it is cut rather than refused, and
         // never left longer than the model speaks well.
         let room = self.seq_budget.saturating_sub(self.prompt_len);
-        let fit_to = plan::max_tokens_for(room, self.frame_rate).min(plan::MAX_FIT_TOKENS);
+        let fit_to = plan::max_tokens_for(room, self.frame_rate).min(self.max_fit_tokens);
         // With no room for even an empty chunk, cutting cannot help: skip it, so the budget
         // check reports what the text actually needs.
         let fit_to = (fit_to > 0).then_some(fit_to);

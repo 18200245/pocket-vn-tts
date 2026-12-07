@@ -28,6 +28,62 @@ import numpy as np
 from sea_g2p import SEAPipeline
 
 RE_LEADING_PUNCT = re.compile(r"^[.,!?;:\s]+")
+RE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
+RE_CLAUSE_SPLIT = re.compile(r"(?<=[,;:–—])\s+")
+
+
+def split_vietnamese_clauses(text: str, max_words: int = 16) -> list[tuple[str, bool]]:
+    """Split Vietnamese prose into `(segment_text, is_sentence_end)` chunks of at most `max_words`.
+
+    Preserves trailing comma/semicolon on mid-sentence clauses so `prepare_text_prompt` does not
+    append a premature full stop `.`, preventing attention overflow on long multi-clause prose.
+    """
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    if not cleaned:
+        return []
+    if max_words <= 0:
+        return [(cleaned, True)]
+
+    out: list[tuple[str, bool]] = []
+    for sent in RE_SENTENCE_SPLIT.split(cleaned):
+        sent = sent.strip()
+        if not sent:
+            continue
+        words = sent.split()
+        if len(words) <= max_words:
+            out.append((sent, True))
+            continue
+
+        clauses = [c.strip() for c in RE_CLAUSE_SPLIT.split(sent) if c.strip()]
+        buf: list[str] = []
+        buf_words = 0
+        for idx, clause in enumerate(clauses):
+            c_words = clause.split()
+            is_last_clause = idx == len(clauses) - 1
+            if buf and (buf_words + len(c_words) > max_words):
+                out.append((" ".join(buf), False))
+                buf = []
+                buf_words = 0
+
+            if len(c_words) > max_words:
+                # Hard-wrap an unpunctuated run of words exceeding max_words
+                if buf:
+                    out.append((" ".join(buf), False))
+                    buf = []
+                    buf_words = 0
+                for start in range(0, len(c_words), max_words):
+                    piece = " ".join(c_words[start : start + max_words])
+                    at_end = is_last_clause and (start + max_words >= len(c_words))
+                    if not at_end and not piece.endswith((",", ";", ":", ".", "!", "?")):
+                        piece += ","
+                    out.append((piece, at_end))
+            else:
+                buf.append(clause)
+                buf_words += len(c_words)
+
+        if buf:
+            out.append((" ".join(buf), True))
+    return out
 
 
 def text_to_vi_ipa(text: str, pipeline: SEAPipeline | None = None) -> str:
@@ -67,7 +123,9 @@ class VietnameseTTS:
         device: str = "auto",
         quant: str = "f32",
         temperature: float = 0.3,
-        cfg_coef: float | None = None,
+        cfg_coef: float | None = 1.0,
+        eos_threshold: float | None = -1.5,
+        max_tokens_per_chunk: int | None = 50,
     ) -> None:
         import ptts  # Built from `ptts-pyo3`
 
@@ -82,6 +140,10 @@ class VietnameseTTS:
         }
         if cfg_coef is not None:
             kwargs["cfg_coef"] = cfg_coef
+        if eos_threshold is not None:
+            kwargs["eos_threshold"] = eos_threshold
+        if max_tokens_per_chunk is not None:
+            kwargs["max_tokens_per_chunk"] = max_tokens_per_chunk
         self.tts = ptts.TTS(**kwargs)
 
     @property
@@ -191,8 +253,20 @@ def main() -> None:
     parser.add_argument(
         "--cfg-coef",
         type=float,
-        default=None,
-        help="CFG coefficient (leave unset / 1.0 for distilled 6L Student; 2.0 for 24L Teacher)",
+        default=1.0,
+        help="CFG coefficient (1.0 recommended for 6L models; 1.5 only if trained with voice_dropout > 0)",
+    )
+    parser.add_argument(
+        "--eos-threshold",
+        type=float,
+        default=-1.5,
+        help="EOS logit threshold (-1.5 prevents premature cutoffs at commas)",
+    )
+    parser.add_argument(
+        "--max-tokens-per-chunk",
+        type=int,
+        default=50,
+        help="Max tokens per chunk before auto-splitting long sentences at commas",
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
@@ -244,6 +318,10 @@ def main() -> None:
             }
             if args.cfg_coef is not None:
                 kwargs["cfg_coef"] = args.cfg_coef
+            if args.eos_threshold is not None:
+                kwargs["eos_threshold"] = args.eos_threshold
+            if args.max_tokens_per_chunk is not None:
+                kwargs["max_tokens_per_chunk"] = args.max_tokens_per_chunk
             tts = ptts.TTS(**kwargs)
             say_opts: dict[str, Any] = {}
             if args.voice:
@@ -259,6 +337,8 @@ def main() -> None:
                 quant=args.quant,
                 temperature=args.temperature,
                 cfg_coef=args.cfg_coef,
+                eos_threshold=args.eos_threshold,
+                max_tokens_per_chunk=args.max_tokens_per_chunk,
             )
             pcm = engine.say(args.text, voice=args.voice, seed=args.seed)
             sr = engine.sample_rate

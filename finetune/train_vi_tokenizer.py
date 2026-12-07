@@ -1,12 +1,13 @@
 """Train a SentencePiece Unigram tokenizer on `sea-g2p` Vietnamese IPA and export `tokenizer.json`.
 
 Key invariants enforced by this script:
-1. `user_defined_symbols=[".", "!", "?", ","]` prevents SentencePiece Unigram from fusing IPA
-   length/tone symbols (`ː`, `ɜ`, `2`, `4`, `5`, `6`) with sentence-ending punctuation (`.`, `!`,
-   `?`), which `xn-ptts`'s `split_into_best_sentences_with` relies on to split paragraphs.
-2. `character_coverage=1.0`, `normalization_rule_name="identity"`, `remove_extra_whitespaces=False`,
-   `allow_whitespace_only_pieces=True`, `split_digits=True`, `byte_fallback=True`, `pad_id=3`
-   match the released `pocket-tts` and `xn-ptts` tokenizer contract.
+1. `user_defined_symbols=[".", "!", "?", ",", ";", ":"]` prevents SentencePiece Unigram from fusing
+   IPA length/tone symbols (`ː`, `ɜ`, `2`, `4`, `5`, `6`) with sentence or clause punctuation,
+   which `xn-ptts`'s `split_into_best_sentences_with` and `plan::fit` rely on.
+2. `split_by_unicode_script=False`, `split_by_number=False`, `split_digits=False`, and
+   `max_sentencepiece_length=16` keep whole Vietnamese IPA syllables intact (e.g. `▁tʃˈaː2w`,
+   `▁tʃˈu2ŋ`, `▁bˈiɛ4n`) instead of shattering every syllable across `Latin <-> Common (ˈ, ː) <->
+   Number (2, 4, 5, 6)` boundaries into ~5.2 micro-tokens per word.
 3. Control and `<unk>` tokens are prefixed with `\\u0000` in the Hugging Face `tokenizer.json`
    (matching `scripts/convert-tokenizer.py`) and verified to produce 100% identical token IDs to
    SentencePiece across IPA, English code-switching, punctuation, and whitespace edge cases.
@@ -33,7 +34,7 @@ from tokenizers.pre_tokenizers import Metaspace
 logger = logging.getLogger("train_vi_tokenizer")
 
 SENTINEL = "\u0000"
-PUNCT_USER_SYMBOLS = [".", "!", "?", ","]
+PUNCT_USER_SYMBOLS = [".", "!", "?", ",", ";", ":"]
 
 DEFAULT_IPA_CHECKS = [
     "",
@@ -111,20 +112,33 @@ def convert_sp_to_hf_json(
             f"Tokenizer parity check failed on {len(mismatches)}/{len(checks)} strings: {sample_err}"
         )
 
-    # Verify standalone terminal punctuation tokens for xn-ptts sentence splitting
-    for probe in ("zˈaːɜ. ɗˈa6t̪!", "dʒˈiː? vˈiɛ6t̪."):
+    # Verify standalone terminal & clause punctuation tokens for xn-ptts sentence/clause splitting
+    for probe in ("zˈaːɜ. ɗˈa6t̪!", "dʒˈiː? vˈiɛ6t̪.", "bˈiɛ4n mˈəɪ, sˈɔɜŋ kˈaː4; t̪ˈy2ŋ:"):
         ids = tokenizer.encode(probe).ids
         decoded_pieces = [tokenizer.decode([tid]).strip() for tid in ids]
-        for mark in (".", "!", "?"):
+        for mark in (".", "!", "?", ",", ";", ":"):
             if mark in probe and mark not in decoded_pieces:
                 raise RuntimeError(
-                    f"Sentence-end mark {mark!r} fused with an adjacent IPA token in {probe!r}: "
+                    f"Punctuation mark {mark!r} fused with an adjacent IPA token in {probe!r}: "
                     f"decoded pieces = {decoded_pieces}"
                 )
 
     json_path.parent.mkdir(parents=True, exist_ok=True)
     tokenizer.save(str(json_path))
     return tokenizer.get_vocab_size()
+
+
+def measure_tokens_per_word(tokenizer: Tokenizer, texts: list[str]) -> float:
+    """Compute average tokens per whitespace-separated word across non-empty `texts`."""
+    total_tokens = 0
+    total_words = 0
+    for line in texts:
+        words = line.split()
+        if not words:
+            continue
+        total_words += len(words)
+        total_tokens += len(tokenizer.encode(line).ids)
+    return (total_tokens / float(total_words)) if total_words > 0 else 0.0
 
 
 def train_vi_tokenizer(
@@ -168,9 +182,11 @@ def train_vi_tokenizer(
                     user_defined_symbols=PUNCT_USER_SYMBOLS,
                     normalization_rule_name="identity",
                     remove_extra_whitespaces=False,
-                    max_sentencepiece_length=6,
+                    max_sentencepiece_length=16,
+                    split_by_unicode_script=False,
+                    split_by_number=False,
+                    split_digits=False,
                     allow_whitespace_only_pieces=True,
-                    split_digits=True,
                     byte_fallback=True,
                     pad_id=3,
                     input_sentence_size=10_000_000,
@@ -212,12 +228,16 @@ def train_vi_tokenizer(
             f"Expected vocab_size={trained_vocab}, got {actual_vocab} in {hf_json_path}"
         )
 
+    hf_tok = Tokenizer.from_file(str(hf_json_path))
+    tok_per_word = measure_tokens_per_word(hf_tok, sampled_lines)
     logger.info(
-        "Trained Vietnamese IPA tokenizer on %d utterances: %s & %s (vocab_size=%d)",
+        "Trained Vietnamese syllable-aware IPA tokenizer on %d utterances: %s & %s "
+        "(vocab_size=%d, avg_tokens_per_word=%.2f)",
         count,
         sp_model_path,
         hf_json_path,
         actual_vocab,
+        tok_per_word,
     )
     return sp_model_path, hf_json_path, actual_vocab
 

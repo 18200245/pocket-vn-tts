@@ -145,7 +145,8 @@ def infer_xn_ptts_config(
     remapped: dict[str, torch.Tensor],
     vocab_size: int | None = None,
     languages: list[str] | None = None,
-    eos_threshold: float = -4.0,
+    eos_threshold: float = -1.5,
+    max_fit_tokens: int | None = 50,
     lsd_decode_steps: int = 1,
     audio_prompt_min_duration: float = 1.0,
     audio_prompt_max_duration: float = 10.0,
@@ -326,6 +327,8 @@ def infer_xn_ptts_config(
     }
     if prefix_sinks:
         cfg["prefix_sinks"] = prefix_sinks
+    if max_fit_tokens is not None and max_fit_tokens > 0:
+        cfg["max_fit_tokens"] = int(max_fit_tokens)
     return cfg
 
 
@@ -468,7 +471,8 @@ def export_checkpoint(
     output_dir: Path,
     mimi_weights_path: Path | None = None,
     reference_voices_json: Path | None = None,
-    eos_threshold: float = -4.0,
+    eos_threshold: float = -1.5,
+    max_fit_tokens: int | None = 50,
     lsd_decode_steps: int = 1,
     quantize_gguf: str | None = None,
     no_mimi_encoder_in_gguf: bool = True,
@@ -489,6 +493,7 @@ def export_checkpoint(
         vocab_size=vocab_size,
         languages=["vi"],
         eos_threshold=eos_threshold,
+        max_fit_tokens=max_fit_tokens,
         lsd_decode_steps=lsd_decode_steps,
     )
 
@@ -580,7 +585,18 @@ def main() -> None:
         default=Path("data/reference_voices.json"),
         help="Optional `reference_voices.json` from `prepare_dataset.py` to export speaker voices",
     )
-    parser.add_argument("--eos-threshold", type=float, default=-4.0)
+    parser.add_argument(
+        "--eos-threshold",
+        type=float,
+        default=-1.5,
+        help="EOS logit threshold (-1.5 recommended for fine-tuned LSD models to prevent comma cutoffs)",
+    )
+    parser.add_argument(
+        "--max-fit-tokens",
+        type=int,
+        default=50,
+        help="Auto-split single long sentences at clause marks (`,`, `;`, `:`) above this token count",
+    )
     parser.add_argument("--lsd-decode-steps", type=int, default=1)
     parser.add_argument(
         "--quantize",
@@ -614,6 +630,7 @@ def main() -> None:
         mimi_weights_path=args.mimi_weights,
         reference_voices_json=ref_json,
         eos_threshold=args.eos_threshold,
+        max_fit_tokens=args.max_fit_tokens,
         lsd_decode_steps=args.lsd_decode_steps,
         quantize_gguf=args.quantize,
         no_mimi_encoder_in_gguf=not args.keep_mimi_encoder_in_gguf,

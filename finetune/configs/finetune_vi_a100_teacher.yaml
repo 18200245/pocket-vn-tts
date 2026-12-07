@@ -39,7 +39,7 @@ voice_dropout: 0.2
 optim:
   type: muon
   lr: 2e-4
-  muon_lr: 0.005
+  muon_lr: 0.002
   weight_decay: 0.1
   schedule: cosine
   lr_min_ratio: 0.1
@@ -54,7 +54,7 @@ grad_accum_steps: 1
 # For ~50-100h of Vietnamese speech at batch_size=64, 60k steps (~80-150 epochs) converges
 # alignment/WER by ~10k-15k steps and refines multi-speaker prosody through 40k-60k steps.
 max_steps: 60000
-stats_ema_steps: 1000
+stats_ema_steps: 0
 ema_decay: 0.999
 compile: true
 

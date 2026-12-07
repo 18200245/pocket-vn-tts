@@ -17,19 +17,22 @@ import yaml
 from tokenizers import Tokenizer
 
 from finetune.apply_sea_g2p import (
+    AlignmentFilterConfig,
     SentenceContextIPAMapper,
     align_entry_words_with_ipa,
     compute_recommended_params,
     convert_aligned_manifest,
+    validate_and_pad_alignment,
 )
 from finetune.export_to_xn_ptts import (
     export_checkpoint,
     infer_xn_ptts_config,
     remap_pocket_to_xn_ptts,
 )
-from finetune.infer_vi import text_to_vi_ipa
+from finetune.infer_vi import split_vietnamese_clauses, text_to_vi_ipa
 from finetune.prepare_dataset import extract_norm_units, prepare_dataset
-from finetune.train_vi_tokenizer import train_vi_tokenizer
+from finetune.train_vi_curriculum import build_curriculum_configs, build_merged_pocket_safetensors
+from finetune.train_vi_tokenizer import measure_tokens_per_word, train_vi_tokenizer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIGS_DIR = REPO_ROOT / "finetune" / "configs"
@@ -291,7 +294,8 @@ def test_export_to_xn_ptts_remaps_and_validates_tensors(tmp_path: Path):
     cfg = json.loads((export_dir / "config.json").read_text(encoding="utf-8"))
     assert cfg["languages"] == ["vi"]
     assert cfg["capitalize_first_letter"] is False
-    assert cfg["eos_threshold"] == -4.0
+    assert cfg["eos_threshold"] == -1.5
+    assert cfg["max_fit_tokens"] == 50
     assert cfg["cfg_null_audio_empty"] is True
     assert cfg["cfg_null_text_empty"] is True
     assert cfg["mimi"]["inner_dim"] == 32
@@ -390,7 +394,11 @@ def test_yaml_configs_and_colab_notebook_are_valid():
     assert sp_cfg["model_config"].endswith("vi_pocket_6l.yaml")
     assert sp_cfg["reset_text_embedding"] is True
     assert sp_cfg["start_from_pretrained"] is True
-    assert sp_cfg["voice_dropout"] == 0.0
+    assert sp_cfg["voice_dropout"] == 0.15
+    assert sp_cfg["text_dropout"] == 0.15
+    assert sp_cfg["stats_ema_steps"] == 0
+    assert sp_cfg["flow_batch_multiplier"] == 4
+    assert sp_cfg["optim"]["muon_lr"] == 0.0005
     assert sp_cfg["model_overrides"]["flow_lm.lookup_table.n_bins"] == 1024
     assert sp_cfg["batch_size"] * sp_cfg["grad_accum_steps"] >= 64
 
@@ -503,3 +511,144 @@ def test_prepare_dataset_supports_kaggle_three_column_pipe_metadata(tmp_path: Pa
     refs = json.loads((out_dir / "reference_voices.json").read_text(encoding="utf-8"))
     assert refs["default_speaker"] == "giongnunhe"
     assert set(refs["speakers"].keys()) == {"giongnunhe"}
+
+
+def test_syllable_aware_ipa_tokenizer_avoids_microtoken_shattering(tmp_path: Path):
+    sample_texts = [
+        "Biển mây trùng trùng, sóng cả cuộn trào, từng tòa sơn phong muôn hình vạn trạng tựa như những hòn đảo giữa biển mây, dày đặc như sao giăng, tựa như quân cờ trên bàn cờ.",
+        "Hắn đứng chắp tay sau lưng trên đỉnh núi cao, ánh mắt lặng lẽ nhìn xuống vạn dặm sơn hà phía dưới, trong lòng dâng lên một nỗi niềm khó tả.",
+        "Xin chào Việt Nam! Hôm nay trời đẹp quá, chúng ta cùng đi dạo quanh hồ Hoàn Kiếm nhé.",
+        "Mỗi buổi sáng thức dậy, nàng đều mở cửa sổ đón làn gió mát lành từ thung lũng thổi lên; nghe tiếng chim hót líu lo: thật bình yên.",
+    ]
+    ipas = [text_to_vi_ipa(s) for s in sample_texts]
+    corpus = tmp_path / "syll_corpus.txt"
+    corpus.write_text("\n".join(ipas * 100) + "\n", encoding="utf-8")
+
+    sp_path, json_path, actual_vocab = train_vi_tokenizer(
+        inputs=[corpus],
+        output_prefix=tmp_path / "tok_syll",
+        vocab_size=400,
+        json_out=tmp_path / "tok_syll.json",
+    )
+    assert actual_vocab == 400
+    sp = spm.SentencePieceProcessor(model_file=str(sp_path))
+    hf = Tokenizer.from_file(str(json_path))
+
+    for ipa in ipas:
+        assert sp.encode(ipa, out_type=int) == hf.encode(ipa).ids
+
+    avg_tpw = measure_tokens_per_word(hf, ipas)
+    # Previously ~5.2 tokens/word due to Latin/Common/Number splitting; now <= 2.9 even on a 134-piece toy vocab
+    assert avg_tpw <= 2.9, f"Expected syllable-grouped density <= 2.9 tok/word, got {avg_tpw:.2f}"
+    pieces = hf.encode(ipas[0]).tokens
+    assert "▁tʃˈu2ŋ" in pieces or "▁tʃˈaː2w" in pieces
+
+
+def test_ctc_alignment_filter_and_tail_padding(tmp_path: Path):
+    mapper = SentenceContextIPAMapper()
+    good_entry = {
+        "path": "/tmp/good.wav",
+        "duration": 2.50,
+        "norm_text": "xin chào việt nam.",
+        "words": [
+            {"word": "xin", "start": 0.20, "end": 0.55},
+            {"word": "chào", "start": 0.60, "end": 1.05},
+            {"word": "việt", "start": 1.10, "end": 1.60},
+            {"word": "nam", "start": 1.65, "end": 2.42},
+        ],
+    }
+    checked, reason = validate_and_pad_alignment(good_entry, AlignmentFilterConfig(tail_pad_sec=0.12))
+    assert reason == "ok" and checked is not None
+    # Clamped cleanly to duration (2.42 + 0.12 = 2.54 -> clamped to 2.50) without touching mid words
+    assert checked["words"][-1]["end"] == 2.50
+    assert checked["words"][0]["end"] == 0.55
+
+    # Missing boundary timestamp -> rejected
+    bad_boundary = dict(good_entry)
+    bad_boundary["words"] = [
+        {"word": "xin", "start": None, "end": None},
+        {"word": "chào", "start": 0.6, "end": 1.0},
+    ]
+    assert validate_and_pad_alignment(bad_boundary)[1] == "missing_boundary_timestamp"
+
+    # Excessive trailing unaligned audio (> 2.5s) -> rejected
+    bad_tail = dict(good_entry, duration=6.50)
+    assert validate_and_pad_alignment(bad_tail)[1] == "excessive_trailing_gap"
+
+    # Manifest conversion also invalidates stale precomputed `*_latents.jsonl` & `.meta.json`
+    in_jsonl = tmp_path / "train_ortho_aligned.jsonl"
+    out_jsonl = tmp_path / "train_aligned.jsonl"
+    stale_latents = tmp_path / "train_aligned_latents.jsonl"
+    stale_meta = tmp_path / "train_aligned_latents.meta.json"
+    stale_latents.write_text('{"latents_file": "old"}\n', encoding="utf-8")
+    stale_meta.write_text('{"mimi_hash": "abc"}\n', encoding="utf-8")
+
+    in_jsonl.write_text(
+        json.dumps(good_entry, ensure_ascii=False)
+        + "\n"
+        + json.dumps(bad_tail, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    kept = convert_aligned_manifest(in_jsonl, out_jsonl, mapper)
+    assert len(kept) == 1
+    assert not stale_latents.exists()
+    assert not stale_meta.exists()
+
+
+def test_split_vietnamese_clauses_and_curriculum_builder(tmp_path: Path):
+    prose = (
+        "Biển mây trùng trùng, sóng cả cuộn trào, từng tòa sơn phong muôn hình vạn trạng "
+        "tựa như những hòn đảo giữa biển mây, dày đặc như sao giăng, tựa như quân cờ trên bàn cờ."
+    )
+    clauses = split_vietnamese_clauses(prose, max_words=12)
+    assert len(clauses) >= 3
+    for seg, is_end in clauses[:-1]:
+        assert not is_end
+        assert seg.endswith(",")
+        assert len(seg.split()) <= 12
+    assert clauses[-1][1] is True
+    assert clauses[-1][0].endswith(".")
+
+    base_cfg = yaml.safe_load((CONFIGS_DIR / "finetune_vi_4h_1speaker.yaml").read_text(encoding="utf-8"))
+    phases = build_curriculum_configs(
+        base_train_cfg=base_cfg,
+        run_root=tmp_path / "runs",
+        phase1_steps=500,
+        phase2_steps=2400,
+        phase3_steps=800,
+        enable_phase3=True,
+    )
+    assert [p[0] for p in phases] == [
+        "phase1_embed_warmup",
+        "phase2_joint_finetune",
+        "phase3_cfg_distill",
+    ]
+    p1, p2, p3 = phases[0][2], phases[1][2], phases[2][2]
+    assert p1["freeze_head"] is True and p1["reset_text_embedding"] is True
+    assert p1["optim"]["muon_lr"] == 2e-5 and p1["stats_ema_steps"] == 0
+    assert p2["reset_text_embedding"] is False and p2["optim"]["muon_lr"] == 5e-4
+    assert p2["voice_dropout"] == 0.15 and p2["text_dropout"] == 0.15
+    assert p2["model_overrides"]["weights_path"].endswith("best_or_last_model.safetensors")
+    assert p3["distill_cfg_coef"] == 1.5
+    assert p3["voice_dropout"] == 0.0 and p3["text_dropout"] == 0.0
+
+    # Verify build_merged_pocket_safetensors prefers EMA weights and preserves mimi.*
+    mock_st = _make_mock_pocket_tensors(n_bins=128)
+    mimi_src = tmp_path / "base_model.safetensors"
+    safetensors.torch.save_file(mock_st, str(mimi_src))
+
+    ema_bos = torch.full_like(mock_st["flow_lm.bos_emb"], 3.1415)
+    ckpt_pt = tmp_path / "checkpoint_00001000.pt"
+    torch.save(
+        {
+            "model": {k: v for k, v in mock_st.items() if k.startswith("flow_lm.")},
+            "ema": {"flow_lm.bos_emb": ema_bos},
+        },
+        ckpt_pt,
+    )
+    merged_out = tmp_path / "best_valid_model.safetensors"
+    build_merged_pocket_safetensors(ckpt_pt, mimi_src, merged_out, use_ema=True)
+    loaded = safetensors.torch.load_file(str(merged_out))
+    assert "mimi.encoder.model.0.conv.weight" in loaded
+    assert torch.allclose(loaded["flow_lm.bos_emb"], ema_bos)

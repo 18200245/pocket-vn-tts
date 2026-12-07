@@ -95,9 +95,21 @@ pub struct TTSConfig {
     /// IPA symbols like `Ɗ`, `Ŋ` or `Ɲ` are absent from the phoneme vocabulary.
     #[serde(default = "default_capitalize_first_letter", skip_serializing_if = "is_true")]
     pub capitalize_first_letter: bool,
+    /// Optional checkpoint-specific upper bound on text tokens per chunk after
+    /// [`crate::plan::fit`] cuts oversized single sentences at clause punctuation (`,`, `;`, `:`).
+    /// When `None`, frontends fall back to [`crate::plan::MAX_FIT_TOKENS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fit_tokens: Option<usize>,
 }
 
 impl TTSConfig {
+    /// Maximum tokens a single chunk may retain after [`crate::plan::fit`] splits long sentences.
+    pub fn max_fit_tokens(&self) -> usize {
+        self.max_fit_tokens
+            .filter(|&n| n > 0)
+            .unwrap_or(crate::plan::MAX_FIT_TOKENS)
+            .min(crate::plan::MAX_FIT_TOKENS)
+    }
     /// The FFN activation when the config names none: tanh for Pocket TTS checkpoints (no
     /// `model_id`), erf otherwise.
     pub fn default_gelu(&self) -> crate::transformer::Gelu {
@@ -844,11 +856,14 @@ mod tests {
         let mut json = serde_json::to_value(&cfg).unwrap();
         assert!(json.get("capitalize_first_letter").is_none());
 
-        // Phoneme checkpoints set `capitalize_first_letter: false` and round-trip cleanly.
+        // Phoneme checkpoints set `capitalize_first_letter: false` and `max_fit_tokens`, and round-trip cleanly.
         json["capitalize_first_letter"] = serde_json::json!(false);
+        json["max_fit_tokens"] = serde_json::json!(50);
         let ipa_cfg: TTSConfig = serde_json::from_value(json.clone()).unwrap();
         assert!(!ipa_cfg.capitalize_first_letter);
+        assert_eq!(ipa_cfg.max_fit_tokens(), 50);
         assert_eq!(serde_json::to_value(&ipa_cfg).unwrap(), json);
+        assert_eq!(cfg.max_fit_tokens(), crate::plan::MAX_FIT_TOKENS);
 
         // Vietnamese IPA from sea-g2p: onset `ɗ`, `ŋ`, `ɲ`, `ɣ`, `s` must stay lowercase, and
         // unpunctuated strings ending on a combining bridge (`t̪`, U+032A) or length mark (`ː`,
