@@ -86,14 +86,14 @@ def build_merged_pocket_safetensors(
 def build_curriculum_configs(
     base_train_cfg: dict[str, Any],
     run_root: Path,
-    phase1_steps: int = 500,
-    phase2_steps: int = 2400,
+    phase1_steps: int = 300,
+    phase2_steps: int = 4000,
     phase3_steps: int = 800,
-    enable_phase3: bool = True,
-    phase2_muon_lr: float = 5e-4,
-    phase2_lr: float = 1e-4,
+    enable_phase3: bool = False,
+    phase2_muon_lr: float = 4e-3,
+    phase2_lr: float = 2e-4,
     distill_cfg_coef: float = 1.5,
-    valid_freq: int = 200,
+    valid_freq: int = 500,
 ) -> list[tuple[str, Path, dict[str, Any]]]:
     """Generate `(phase_name, phase_run_dir, phase_cfg_dict)` for Phases 1, 2, and optional 3."""
     run_root = run_root.resolve()
@@ -300,8 +300,15 @@ def run_phase_with_best_valid_tracker(
             step = int(m_val.group(1))
             try:
                 metrics = ast.literal_eval(m_val.group(2))
-                v_loss = float(metrics.get("loss", "inf"))
-                pending_valid[step] = {"step": step, "valid_loss": v_loss, "metrics": metrics}
+                # Use unweighted `flow_diag` (or `distill_mse` in Phase 3) instead of `loss`,
+                # because LSD's learned `w_s_t` logvar shifts `loss` scale across steps.
+                if "flow_diag" in metrics:
+                    v_metric = float(metrics["flow_diag"])
+                elif "distill_mse" in metrics:
+                    v_metric = float(metrics["distill_mse"])
+                else:
+                    v_metric = float(metrics.get("loss", "inf"))
+                pending_valid[step] = {"step": step, "valid_loss": v_metric, "metrics": metrics}
             except Exception:
                 pass
             continue
@@ -357,14 +364,14 @@ def run_curriculum(
     pocket_tts_dir: Path,
     run_root: Path | None = None,
     world_size: int = 1,
-    phase1_steps: int = 500,
-    phase2_steps: int = 2400,
+    phase1_steps: int = 300,
+    phase2_steps: int = 4000,
     phase3_steps: int = 800,
-    enable_phase3: bool = True,
-    phase2_muon_lr: float = 5e-4,
-    phase2_lr: float = 1e-4,
+    enable_phase3: bool = False,
+    phase2_muon_lr: float = 4e-3,
+    phase2_lr: float = 2e-4,
     distill_cfg_coef: float = 1.5,
-    valid_freq: int = 200,
+    valid_freq: int = 500,
 ) -> Path:
     """Execute the full multi-phase curriculum and copy the winning weights to `run_root/final_best_model.safetensors`."""
     base_cfg = yaml.safe_load(base_config_path.read_text(encoding="utf-8"))

@@ -1,9 +1,9 @@
 # Fine-tune the 6-layer Pocket TTS model on ~4 hours, 1 Vietnamese speaker
-# Recommended execution (3-phase anti-overfitting curriculum on Kaggle 2x T4 or Colab A100):
-#   python finetune/train_vi_curriculum.py finetune/configs/finetune_vi_4h_1speaker.yaml \
-#       --pocket-tts-dir /path/to/pocket-tts --world-size 2
+# Follows Kyutai's `finetune_language.yaml` recipe for new languages (`reset_text_embedding: true`):
+# keep `lr: 2e-4` and `muon_lr: 0.004` so the backbone moves with the freshly initialized
+# syllable-level Vietnamese IPA embeddings and crosses the text-audio alignment transition cleanly.
 #
-# Can also be run directly as a single-stage gentle fine-tune inside `pocket-tts`:
+# Run inside the `pocket-tts` checkout:
 #   python -m training.train finetune/configs/finetune_vi_4h_1speaker.yaml
 
 model_config: finetune/configs/vi_pocket_6l.yaml
@@ -34,43 +34,44 @@ flow:
 # Keep flow_batch_multiplier at 4 even on 16GB T4 GPUs (only multiplies the small flow_net MLP;
 # values < 4 degrade LSD transition convergence).
 flow_batch_multiplier: 4
-eos_loss_weight: 0.15
-# Symmetric voice + text dropout (0.15) keeps the unconditional CFG null branch in-distribution.
-text_dropout: 0.15
-voice_dropout: 0.15
+eos_loss_weight: 0.1
+# Symmetric 0.2 voice + text dropout (matching Kyutai's `finetune_language.yaml`) trains the
+# unconditional CFG null branch cleanly so `cfg_coef = 1.5` strengthens text adherence without drift.
+text_dropout: 0.2
+voice_dropout: 0.2
 
 optim:
   type: muon
-  lr: 1e-4
-  # Gentle backbone step size (10x lower than scratch 0.005) prevents attention overfitting on 4h data.
-  muon_lr: 0.0005
+  lr: 2e-4
+  muon_lr: 0.004
   weight_decay: 0.1
   schedule: cosine
-  lr_min_ratio: 0.1
-  warmup_steps: 200
+  lr_min_ratio: 0.05
+  warmup_steps: 300
   max_norm: 1.0
 
 run_dir: runs/vi_giongnunhe_6l
 # Effective batch size = 64 (32 * 2 on 1x A100, or 8 * 2 GPUs * 4 accum on Kaggle 2x T4).
 batch_size: 32
 grad_accum_steps: 2
-# ~4h (~2,800 clips) at effective batch size 64 is ~44 steps/epoch -> 2,400-3,000 steps (~55-68 epochs).
-max_steps: 3000
+# ~4-5h (~3,000 clips) at effective batch size 64 is ~47 steps/epoch -> 4,500 steps (~95 epochs).
+# Alignment flips cleanly around 1,500-2,500 steps; listen to samples/ every 250 steps.
+max_steps: 4500
 # Keep pretrained Mimi latent normalization geometry intact so frozen MimiDecoder stays calibrated.
 stats_ema_steps: 0
 ema_decay: 0.999
 compile: true
 
 log_freq: 25
-valid_freq: 200
-num_valid_batches: 2
-ckpt_freq: 200
-num_ckpt_keep: 2
+valid_freq: 500
+num_valid_batches: 4
+ckpt_freq: 500
+num_ckpt_keep: 4
 
 # Real `sea-g2p` Vietnamese IPA validation sentences written to `runs/vi_giongnunhe_6l/samples/`
-sample_freq: 400
+sample_freq: 250
 sample_temp: 0.3
-sample_cfg_coef: 1.0
+sample_cfg_coef: 1.5
 sample_sentences:
   - "mˈaː mˈon, sˈəː t̪ˈaɜɲ t̪ˈoŋ."
   - "bˈiɛ4n mˈəɪ tʃˈu2ŋ tʃˈu2ŋ, sˈɔɜŋ kˈaː4 kˈuə6n tʃˈaː2w, t̪ˈy2ŋ t̪wˈaː2 sˈəːn fˈɔŋ mˈuən hˈi2ɲ vˈaː6n tʃˈaː6ŋ."

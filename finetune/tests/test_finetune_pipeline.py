@@ -394,11 +394,12 @@ def test_yaml_configs_and_colab_notebook_are_valid():
     assert sp_cfg["model_config"].endswith("vi_pocket_6l.yaml")
     assert sp_cfg["reset_text_embedding"] is True
     assert sp_cfg["start_from_pretrained"] is True
-    assert sp_cfg["voice_dropout"] == 0.15
-    assert sp_cfg["text_dropout"] == 0.15
+    assert sp_cfg["voice_dropout"] == 0.2
+    assert sp_cfg["text_dropout"] == 0.2
     assert sp_cfg["stats_ema_steps"] == 0
     assert sp_cfg["flow_batch_multiplier"] == 4
-    assert sp_cfg["optim"]["muon_lr"] == 0.0005
+    assert float(sp_cfg["optim"]["lr"]) == 2e-4
+    assert float(sp_cfg["optim"]["muon_lr"]) == 0.004
     assert sp_cfg["model_overrides"]["flow_lm.lookup_table.n_bins"] == 1024
     assert sp_cfg["batch_size"] * sp_cfg["grad_accum_steps"] >= 64
 
@@ -627,7 +628,7 @@ def test_split_vietnamese_clauses_and_curriculum_builder(tmp_path: Path):
     p1, p2, p3 = phases[0][2], phases[1][2], phases[2][2]
     assert p1["freeze_head"] is True and p1["reset_text_embedding"] is True
     assert p1["optim"]["muon_lr"] == 2e-5 and p1["stats_ema_steps"] == 0
-    assert p2["reset_text_embedding"] is False and p2["optim"]["muon_lr"] == 5e-4
+    assert p2["reset_text_embedding"] is False and p2["optim"]["muon_lr"] == 4e-3
     assert p2["voice_dropout"] == 0.15 and p2["text_dropout"] == 0.15
     assert p2["model_overrides"]["weights_path"].endswith("best_or_last_model.safetensors")
     assert p3["distill_cfg_coef"] == 1.5
